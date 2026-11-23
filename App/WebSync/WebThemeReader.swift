@@ -6,19 +6,20 @@ import Foundation
 final class WebThemeReader {
     static let shared = WebThemeReader()
 
-    private var readThisSession: Set<String> = []
+    private var reading: Set<String> = []
 
     /// Forgets which chats were read (the account logged out).
     func reset() {
-        readThisSession = []
+        reading = []
     }
 
-    /// Reads the theme once per session per chat, returning when done. The colors are stored with
-    /// the chat in the core, so they show right away next time.
+    /// Reads the theme whenever the chat is opened, so another device's theme change is picked up.
+    /// The colors are stored with the chat in the core, so they show right away next time.
     func refresh(threadID: String) async {
         // The user may be entering the PIN there; don't navigate away.
-        guard !readThisSession.contains(threadID), WebSyncController.shared.window?.isVisible != true else { return }
-        readThisSession.insert(threadID)
+        guard !reading.contains(threadID), WebSyncController.shared.window?.isVisible != true else { return }
+        reading.insert(threadID)
+        defer { reading.remove(threadID) }
         let account = ChatStore.shared.account?.id
         do {
             struct Params: Encodable { let threadID: String }
@@ -26,12 +27,12 @@ final class WebThemeReader {
             let path = try await CoreBridge.shared.call("web.threadPath", Params(threadID: threadID), as: PathResult.self).path
             guard !path.isEmpty else {
                 // Encrypted chat not matched to the web chat list yet; try again next time.
-                readThisSession.remove(threadID)
+                reading.remove(threadID)
                 return
             }
             let web = WebSyncController.shared
             guard await web.start(showWindow: false) else {
-                readThisSession.remove(threadID)
+                reading.remove(threadID)
                 return
             }
             struct Theme: Decodable { let colors: [String]; let emoji: String }
@@ -44,7 +45,7 @@ final class WebThemeReader {
             }
             guard let theme else {
                 CoreBridge.shared.log("WebThemeReader: no theme found for \(threadID) at \(path)")
-                readThisSession.remove(threadID)
+                reading.remove(threadID)
                 return
             }
             // Logged out (or in as someone else) while the page was read.
@@ -56,7 +57,7 @@ final class WebThemeReader {
             )
         } catch {
             CoreBridge.shared.log("WebThemeReader: \(threadID) \(error)")
-            readThisSession.remove(threadID)
+            reading.remove(threadID)
         }
     }
 
