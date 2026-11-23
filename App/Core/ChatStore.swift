@@ -284,10 +284,10 @@ final class ChatStore {
 
     private var themesRefreshed: Set<String> = []
 
-    /// Fetches the chat's theme colors and quick reaction once per session; the core stores
-    /// them with the chat (a conversations change follows if they changed).
+    /// Re-fetches the chat's theme colors and quick reaction; the core stores them with
+    /// the chat (a conversations change follows if they changed).
     func refreshTheme(_ threadID: String) {
-        guard themesRefreshed.insert(threadID).inserted else { return }
+        themesRefreshed.insert(threadID)
         Task {
             do {
                 try await core.call("threads.refreshTheme", ThreadParams(threadID: threadID))

@@ -458,9 +458,12 @@ final class MessageCellView: NSTableCellView {
         bubble.layer?.borderColor = NSColor.separatorColor.cgColor
 
         let font = jumbo ? NSFont.systemFont(ofSize: 44) : BubbleMetrics.font
-        let color: NSColor = message.isUnsent ? .secondaryLabelColor : (outgoing && !jumbo ? .white : .labelColor)
-        // On the blue bubble links are white; on the gray one they use the system link color.
-        let linkColor: NSColor = outgoing && !jumbo ? .white : .linkColor
+        let bubbleTextColor: NSColor = outgoing && !jumbo
+            ? BubbleColors.contrastingText(on: bubble.color)
+            : .labelColor
+        let color: NSColor = message.isUnsent ? .secondaryLabelColor : bubbleTextColor
+        // Links follow the bubble text contrast (some themes use light outgoing bubbles).
+        let linkColor: NSColor = outgoing && !jumbo ? color : .linkColor
         textView.linkTextAttributes = [
             .foregroundColor: linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -469,7 +472,7 @@ final class MessageCellView: NSTableCellView {
         ]
         // Selected text in the chat's theme color (lighter white on the themed bubble itself).
         let selection = outgoing && !jumbo
-            ? NSColor.white.withAlphaComponent(0.3)
+            ? color.withAlphaComponent(0.3)
             : (layout.outgoingColors.last ?? BubbleColors.outgoing).withAlphaComponent(0.35)
         textView.selectedTextAttributes = [.backgroundColor: selection]
         let insets = jumbo ? NSEdgeInsetsZero : BubbleMetrics.textInsets

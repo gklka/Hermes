@@ -41,6 +41,7 @@ final class ChatViewController: NSViewController {
     private var lastConversation: Conversation?
     /// Checks for the user coming back while the chat on screen waits to be read.
     private var idleTimer: Timer?
+    private var themeRefreshTimer: Timer?
     private var lastBubbleMaxWidth: CGFloat = 0
 
     /// Measured row heights, for the current bubble width.
@@ -370,6 +371,8 @@ final class ChatViewController: NSViewController {
     // MARK: - Showing a chat
 
     func show(threadID: String?) {
+        themeRefreshTimer?.invalidate()
+        themeRefreshTimer = nil
         if editTarget != nil {
             // Leaving the chat cancels the edit and brings back what was typed before it.
             finishEditing()
@@ -407,6 +410,11 @@ final class ChatViewController: NSViewController {
         updateEmptyState()
         reload(scrollToBottom: true)
         guard let threadID else { return }
+        themeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, self.threadID == threadID else { return }
+            self.store.refreshTheme(threadID)
+            Task { await WebThemeReader.shared.refresh(threadID: threadID) }
+        }
         store.clearMarkedUnread(threadID)
         Notifier.shared.clear(threadID: threadID)
         compose.focus()

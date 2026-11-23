@@ -3,6 +3,15 @@ import AVFoundation
 
 enum BubbleColors {
     static let outgoing = NSColor.systemBlue
+    static func contrastingText(on color: NSColor) -> NSColor {
+        let resolved = color.usingColorSpace(.sRGB) ?? color
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        return luminance > 0.55 ? NSColor.black : NSColor.white
+    }
     static let incoming = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 0.23, green: 0.23, blue: 0.24, alpha: 1)
