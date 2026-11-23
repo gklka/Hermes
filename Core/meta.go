@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strconv"
@@ -158,11 +159,14 @@ func (c *Core) handleThreadTables(tbl *table.LSTable, cs *changeSet) {
 		if userID := c.store.Get(kvWebMap + id); userID != "" {
 			id = userID
 		}
-		c.log.Debug().Str("thread_id", id).Int64("theme", t.Unknown1).Msg("Theme changed")
+		c.log.Debug().Str("thread_id", id).Int64("unknown1", t.Unknown1).Int64("unknown2", t.Unknown2).Msg("Theme changed")
 		if t.Unknown1 != 0 {
 			c.noteTheme(id, t.Unknown1, c.store.Get(kvEmoji+id))
 		} else {
 			c.setThreadTheme(id, nil, c.store.Get(kvEmoji+id))
+		}
+		if thread := c.store.GetThread(id); thread != nil && !thread.Type.IsWhatsApp() {
+			go c.refreshTheme(context.Background(), id)
 		}
 	}
 	for _, t := range tbl.LSDeleteThread {
