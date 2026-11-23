@@ -1091,7 +1091,7 @@ func (s *Store) APIMessages(rows []*messageRow, selfID string) []apiMessage {
 		ids[i] = m.ID
 	}
 	reactions := s.Reactions(ids)
-	cardMessages := s.pollCardMessages() // message ID → the poll whose card it is
+	cardMessages := s.pollCardMessages()   // message ID → the poll whose card it is
 	pinned := map[string]map[string]bool{} // thread → its pinned message IDs (cached per thread)
 	out := make([]apiMessage, len(rows))
 	for i, m := range rows {

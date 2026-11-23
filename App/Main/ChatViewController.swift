@@ -427,11 +427,9 @@ final class ChatViewController: NSViewController {
                 reload(scrollToBottom: pendingReveal == nil)
                 markReadIfVisible()
             }
-            if encrypted {
-                // A theme changed while the app wasn't running only shows in the web app;
-                // reading it waits its turn for the page too.
-                await WebThemeReader.shared.refresh(threadID: threadID)
-            }
+            // The web app can refresh bubble colors and quick reactions for regular and
+            // encrypted chats alike.
+            await WebThemeReader.shared.refresh(threadID: threadID)
         }
     }
 

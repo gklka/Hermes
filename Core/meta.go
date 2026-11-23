@@ -161,6 +161,8 @@ func (c *Core) handleThreadTables(tbl *table.LSTable, cs *changeSet) {
 		c.log.Debug().Str("thread_id", id).Int64("theme", t.Unknown1).Msg("Theme changed")
 		if t.Unknown1 != 0 {
 			c.noteTheme(id, t.Unknown1, c.store.Get(kvEmoji+id))
+		} else {
+			c.setThreadTheme(id, nil, c.store.Get(kvEmoji+id))
 		}
 	}
 	for _, t := range tbl.LSDeleteThread {
