@@ -60,6 +60,27 @@ enum OutgoingMedia {
         let type = UTType(filenameExtension: url.pathExtension)
         let passThrough: [UTType] = [.jpeg, .png, .gif, .webP]
         let slot = newSlot()
+        // Photos stored sideways with an EXIF orientation (iPhone JPEGs, HEICs): the pixels are
+        // turned upright, as Messenger takes the stored size and would squash the picture.
+        if let type, type.conforms(to: .image), !type.conforms(to: .gif),
+           let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let orientation = properties[kCGImagePropertyOrientation] as? Int, orientation != 1,
+           let width = properties[kCGImagePropertyPixelWidth] as? Int,
+           let height = properties[kCGImagePropertyPixelHeight] as? Int {
+            let upright = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+            ] as CFDictionary)
+            let png = type.conforms(to: .png)
+            let out = slot.appendingPathComponent(url.deletingPathExtension().lastPathComponent + (png ? ".png" : ".jpg"))
+            if let upright,
+               let destination = CGImageDestinationCreateWithURL(out as CFURL, (png ? UTType.png : UTType.jpeg).identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(destination, upright, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+                if CGImageDestinationFinalize(destination) { return out }
+            }
+        }
         if let type, type.conforms(to: .image), !passThrough.contains(where: { type.conforms(to: $0) }) {
             let out = slot.appendingPathComponent(url.deletingPathExtension().lastPathComponent + ".jpg")
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
