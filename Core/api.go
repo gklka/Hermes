@@ -18,21 +18,22 @@ type apiParticipant struct {
 }
 
 type apiConversation struct {
-	ID              string           `json:"id"`
-	Name            string           `json:"name"`
-	AvatarURL       string           `json:"avatarURL,omitempty"`
-	Snippet         string           `json:"snippet"`
-	SnippetSenderID string           `json:"snippetSenderID,omitempty"`
-	LastActivity    int64            `json:"lastActivity"`
-	UnreadCount     int              `json:"unreadCount"`
-	IsGroup         bool             `json:"isGroup"`
+	ID                      string `json:"id"`
+	Name                    string `json:"name"`
+	AvatarURL               string `json:"avatarURL,omitempty"`
+	Snippet                 string `json:"snippet"`
+	SnippetSenderID         string `json:"snippetSenderID,omitempty"`
+	LastActivity            int64  `json:"lastActivity"`
+	UnreadCount             int    `json:"unreadCount"`
+	IsGroup                 bool   `json:"isGroup"`
+	SupportsEveryoneMention bool   `json:"supportsEveryoneMention,omitempty"`
 	// HasCustomName: the chat's name was set on Facebook (not composed from the members' names).
-	HasCustomName   bool             `json:"hasCustomName"`
-	IsEncrypted     bool             `json:"isEncrypted"`
-	IsMuted         bool             `json:"isMuted"`
-	IsMarketplace   bool             `json:"isMarketplace"`
-	RequestList     string           `json:"requestList,omitempty"` // a message request: "mayKnow" or "spam"
-	Participants    []apiParticipant `json:"participants"`
+	HasCustomName bool             `json:"hasCustomName"`
+	IsEncrypted   bool             `json:"isEncrypted"`
+	IsMuted       bool             `json:"isMuted"`
+	IsMarketplace bool             `json:"isMarketplace"`
+	RequestList   string           `json:"requestList,omitempty"` // a message request: "mayKnow" or "spam"
+	Participants  []apiParticipant `json:"participants"`
 	// Pinned messages' IDs, newest pin first. Synced from Messenger (LSSetPinnedMessage).
 	PinnedMessageIDs []string `json:"pinnedMessageIDs,omitempty"`
 	// The chat's custom Messenger theme for outgoing bubbles: one CSS color, or several for a
@@ -197,6 +198,17 @@ type apiReactionEvent struct {
 	Emoji       string `json:"emoji"`
 	Timestamp   int64  `json:"timestamp"`
 	MessageText string `json:"messageText"`
+}
+
+// apiIncomingCallEvent reports a live call signal on the encrypted connection. The ID of a
+// terminal signal matches the start signal. CallerID identifies the caller on the start signal.
+type apiIncomingCallEvent struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"threadID"`
+	CallerID  string `json:"callerID"`
+	IsVideo   bool   `json:"isVideo"`
+	Timestamp int64  `json:"timestamp"` // milliseconds
+	IsRinging bool   `json:"isRinging"`
 }
 
 // apiThreadReadEvent is the chat being read up to Timestamp, here or on another device (the

@@ -30,16 +30,13 @@ final class WebThemeReader {
                 return
             }
             let web = WebSyncController.shared
-            guard await web.start(showWindow: false) else {
-                readThisSession.remove(threadID)
-                return
-            }
+            guard web.isChatShown?(threadID) ?? true else { throw CancellationError() }
             struct Theme: Decodable { let colors: [String]; let emoji: String }
-            let theme = try await web.withExclusiveAccess {
+            let theme = try await web.withExclusiveAccess(shouldStart: { web.isChatShown?(threadID) ?? true }) {
                 // Closed while it waited for the page (clicking through chats): not needed now,
                 // it's read when the chat is opened again.
                 guard web.isChatShown?(threadID) ?? true else { throw CancellationError() }
-                await web.navigate(toPath: path)
+                try await web.navigate(toPath: path)
                 return try await web.evaluate(Self.readScript(path: path), as: Theme?.self)
             }
             guard let theme else {

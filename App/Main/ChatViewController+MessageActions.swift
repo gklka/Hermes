@@ -675,7 +675,7 @@ extension ChatViewController: MessageCellDelegate {
         // Pictures and videos use the in-chat viewer (zoom from the bubble); anything else (files,
         // docs, audio, PDFs…) opens in the system Quick Look panel.
         if [.image, .gif, .sticker, .video].contains(attachment.kind) {
-            Task { await showQuickLook(of: message, startingAt: attachment, from: cell) }
+            Task { await showQuickLook(of: message, startingAt: attachment) }
         } else {
             Task { await showFileQuickLook(attachment, of: message) }
         }
@@ -701,7 +701,7 @@ extension ChatViewController: MessageCellDelegate {
     /// The media viewer with all of the chat's pictures and videos (← / → step through them),
     /// starting at the clicked one. Items load when they're first shown; pictures not
     /// downloaded yet show the low-res version from the chat until the full one arrives.
-    private func showQuickLook(of message: ChatMessage, startingAt clicked: Attachment, from cell: MessageCellView) async {
+    private func showQuickLook(of message: ChatMessage, startingAt clicked: Attachment) async {
         let session = UUID()
         previewSession = session
         let entries = await mediaEntries(around: message, clicked: clicked)
@@ -709,23 +709,24 @@ extension ChatViewController: MessageCellDelegate {
               let startIndex = entries.firstIndex(where: { $0.message.id == message.id && $0.attachment.id == clicked.id }) else { return }
         let first: MediaViewer.Item
         do {
-            first = try await viewerItem(at: startIndex, of: entries, session: session)
+            first = try await viewerItem(for: entries[startIndex], at: startIndex, session: session)
         } catch {
-            _ = presentError(error)
+            if session == previewSession { _ = presentError(error) }
             return
         }
         guard session == previewSession else { return }
-        previewEntries = entries
-        MediaViewer.shared.show(first, at: startIndex, count: entries.count, over: view.window, load: { [weak self] index in
-            guard let self, session == self.previewSession else { return nil }
+        MediaViewer.shared.show(first, at: startIndex, count: entries.count, session: session, over: view.window, load: { [weak self] index in
+            guard let self, session == self.previewSession, entries.indices.contains(index) else { return nil }
+            let entry = entries[index]
             do {
-                return try await self.viewerItem(at: index, of: entries, session: session)
+                return try await self.viewerItem(for: entry, at: index, session: session)
             } catch {
-                CoreBridge.shared.log("Media viewer: attachment \(entries[index].attachment.id) unavailable: \(error)")
+                CoreBridge.shared.log("Media viewer: attachment \(entry.attachment.id) unavailable: \(error)")
                 return nil
             }
         }, source: { [weak self] index in
-            self?.zoomSource(forItemAt: index)
+            guard entries.indices.contains(index) else { return nil }
+            return self?.zoomSource(for: entries[index])
         })
     }
 
@@ -748,14 +749,14 @@ extension ChatViewController: MessageCellDelegate {
 
     /// Loads viewer item `index`. A picture shown as its low-res preview is swapped for the
     /// full-size one once that's downloaded.
-    private func viewerItem(at index: Int, of entries: [(message: ChatMessage, attachment: Attachment)], session: UUID) async throws -> MediaViewer.Item {
-        let (message, attachment) = entries[index]
+    private func viewerItem(for entry: (message: ChatMessage, attachment: Attachment), at index: Int, session: UUID) async throws -> MediaViewer.Item {
+        let (message, attachment) = entry
         let (item, isPreview) = try await quickLookItem(for: attachment, of: message, in: visibleCell(showing: message.id))
         if isPreview {
             Task { [weak self] in
                 do {
                     guard let url = try await self?.store.localFile(for: attachment, in: message) else { return }
-                    if session == self?.previewSession { MediaViewer.shared.replaceItem(at: index, with: url) }
+                    if session == self?.previewSession { MediaViewer.shared.replaceItem(at: index, with: url, session: session) }
                 } catch {
                     CoreBridge.shared.log("Media viewer: full-size \(attachment.id) unavailable, keeping the preview: \(error)")
                 }
@@ -819,11 +820,10 @@ extension ChatViewController: MessageCellDelegate {
         return CGSize(width: (shape.width * scale).rounded(), height: (shape.height * scale).rounded())
     }
 
-    /// Where Quick Look item `index`'s picture is in the chat (on screen), while it's visible.
-    private func zoomSource(forItemAt index: Int) -> (frame: NSRect, image: NSImage)? {
-        guard previewEntries.indices.contains(index),
-              let cell = visibleCell(showing: previewEntries[index].message.id),
-              let source = cell.zoomSource(for: previewEntries[index].attachment.id),
+    /// Where the attachment's picture is in the chat, while it's visible.
+    private func zoomSource(for entry: (message: ChatMessage, attachment: Attachment)) -> (frame: NSRect, image: NSImage)? {
+        guard let cell = visibleCell(showing: entry.message.id),
+              let source = cell.zoomSource(for: entry.attachment.id),
               let window = source.view.window else { return nil }
         // Only while it's visible in the message list (cells are reused once scrolled away).
         let rect = source.view.convert(source.rect, to: scrollView.contentView)

@@ -12,11 +12,12 @@ mkdir -p "$OUT"
 
 export CGO_ENABLED=1
 export GOOS=darwin
-DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}"
+DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 BUILD_ARCHS="${ARCHS:-$(uname -m)}"
 
 cd "$CORE"
-LIBS=""
+# Positional parameters hold the per-arch libraries, so paths with spaces survive.
+set --
 FIRST=""
 for arch in $BUILD_ARCHS; do
 	case "$arch" in
@@ -32,10 +33,9 @@ for arch in $BUILD_ARCHS; do
 	CGO_CFLAGS="-arch $arch -mmacosx-version-min=$DEPLOYMENT_TARGET -O2" \
 	CGO_LDFLAGS="-arch $arch -mmacosx-version-min=$DEPLOYMENT_TARGET" \
 		go build -buildmode=c-archive -trimpath -o "$OUT/$arch/libmmcore.a" .
-	LIBS="$LIBS $OUT/$arch/libmmcore.a"
+	set -- "$@" "$OUT/$arch/libmmcore.a"
 	[ -z "$FIRST" ] && FIRST="$arch"
 done
 
-# shellcheck disable=SC2086
-lipo -create $LIBS -output "$OUT/libmmcore.a"
+lipo -create "$@" -output "$OUT/libmmcore.a"
 cp "$OUT/$FIRST/libmmcore.h" "$OUT/libmmcore.h"

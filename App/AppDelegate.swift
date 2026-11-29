@@ -121,7 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let picture = conversation.avatarURL.flatMap(URL.init(string:)).flatMap { ImageCache.shared.cached($0) }
             item.image = RoundAvatar.image(picture, name: conversation.name, size: 18)
             // macOS 27 hides menu items' images unless asked to show them.
+            #if HERMES_MACOS27_SDK
             if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
+            #endif
             if store.isUnread(conversation) {
                 item.attributedTitle = NSAttributedString(
                     string: conversation.name,
@@ -259,8 +261,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    @objc func refreshEncryptedChatList(_ sender: Any?) {
+        Task { await WebChatImporter.shared.runOnce() }
+    }
+
     @objc func showWebSync(_ sender: Any?) {
-        Task { await WebSyncController.shared.start(showWindow: true) }
+        let threadID = (NSApp.keyWindow?.windowController as? ChatWindowController)?.threadID
+            ?? mainWindowController?.chatViewController.threadID
+        WebSyncController.shared.showRestore(preferredThreadID: threadID)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let importer = WebHistoryImporter.shared
+        guard importer.hasSafariCacheAtQuit else { return .terminateNow }
+        Task {
+            await importer.closeSafariCacheForQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     @objc func toggleActivity(_ sender: Any?) {

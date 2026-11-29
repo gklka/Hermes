@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS kv (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS kv_poll_card_message ON kv (value) WHERE ` + pollCardKeyMatch + `;
 CREATE TABLE IF NOT EXISTS contacts (
 	id         TEXT PRIMARY KEY,
 	name       TEXT NOT NULL DEFAULT '',
@@ -188,6 +189,8 @@ const (
 	kvPinned      = "pinned:"      // chat → its pinned messages (JSON, newest pin first)
 	kvListing     = "listing:"     // Marketplace chat → its listing's page on facebook.com
 )
+
+const pollCardKeyMatch = `key LIKE '` + kvPollCard + `%'`
 
 // pinnedEntry is one pinned message: its ID and when it was pinned (ms).
 type pinnedEntry struct {
@@ -519,6 +522,16 @@ func (s *Store) SetThreadLastRead(id string, ts int64) {
 	_, _ = s.db.Exec(`UPDATE threads SET last_read=MAX(last_read, ?) WHERE id=?`, ts, id)
 }
 
+// initializeThreadLastRead gives an imported chat a watermark if it did not already have one.
+// Test the watermark and manual unread marker in the same statement as the update.
+func (s *Store) initializeThreadLastRead(id string, ts int64) error {
+	_, err := s.db.Exec(`
+		UPDATE threads SET last_read=?
+		WHERE id=? AND last_read=0 AND NOT EXISTS (SELECT 1 FROM kv WHERE key=? AND value!='')
+	`, ts, id, kvUnread+id)
+	return err
+}
+
 func (s *Store) SetThreadHasMoreBefore(id string, hasMore bool) {
 	_, _ = s.db.Exec(`UPDATE threads SET has_more_before=? WHERE id=?`, hasMore, id)
 }
@@ -717,7 +730,7 @@ func scanMessage(row interface{ Scan(...any) error }) (*messageRow, error) {
 	return &m, nil
 }
 
-func (s *Store) PutMessage(m *messageRow) {
+func (s *Store) PutMessage(m *messageRow) error {
 	var replyJSON []byte
 	if m.ReplyTo != nil {
 		replyJSON, _ = json.Marshal(m.ReplyTo)
@@ -733,7 +746,7 @@ func (s *Store) PutMessage(m *messageRow) {
 	if m.Status == "" {
 		m.Status = statusSent
 	}
-	_, _ = s.db.Exec(`
+	_, err := s.db.Exec(`
 		INSERT INTO messages (`+messageColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			thread_id=excluded.thread_id, sender_id=excluded.sender_id, timestamp=excluded.timestamp,
@@ -743,6 +756,7 @@ func (s *Store) PutMessage(m *messageRow) {
 			wa_chat=excluded.wa_chat, wa_sender=excluded.wa_sender, mentions=excluded.mentions
 	`, m.ID, m.ThreadID, m.SenderID, m.Timestamp, m.Text, m.IsSystem, string(replyJSON), string(attachmentsJSON),
 		m.Status, m.IsUnsent, m.IsEdited, m.OTID, m.WAChat, m.WASender, string(mentionsJSON))
+	return err
 }
 
 func (s *Store) GetMessage(id string) *messageRow {
@@ -751,6 +765,12 @@ func (s *Store) GetMessage(id string) *messageRow {
 		return nil
 	}
 	return m
+}
+
+// messagesByID reads one batch of changed messages for event delivery.
+func (s *Store) messagesByID(ids []string) []*messageRow {
+	placeholders, args := messageIDArgs(ids)
+	return s.queryMessages(`SELECT `+messageColumns+` FROM messages WHERE id IN (`+placeholders+`)`, args...)
 }
 
 // queryMessages runs a query selecting messageColumns.
@@ -936,11 +956,7 @@ func (s *Store) Reactions(messageIDs []string) map[string][]apiReaction {
 	if len(messageIDs) == 0 {
 		return out
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
-	args := make([]any, len(messageIDs))
-	for i, id := range messageIDs {
-		args[i] = id
-	}
+	placeholders, args := messageIDArgs(messageIDs)
 	rows, err := s.db.Query(`SELECT message_id, sender_id, emoji, timestamp FROM reactions WHERE message_id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return out
@@ -955,6 +971,14 @@ func (s *Store) Reactions(messageIDs []string) map[string][]apiReaction {
 		}
 	}
 	return out
+}
+
+func messageIDArgs(ids []string) (string, []any) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ","), args
 }
 
 // emojiPresentation adds the emoji variation selector to lone symbols that otherwise render
@@ -978,18 +1002,19 @@ const stickerSnippet = "·"
 func (s *Store) Conversation(t *threadRow, selfID string) apiConversation {
 	participants := s.Participants(t.ID)
 	conv := apiConversation{
-		ID:              t.ID,
-		Name:            t.Name,
-		AvatarURL:       t.AvatarURL,
-		Snippet:         strings.ReplaceAll(t.Snippet, likeSticker, "👍"),
-		SnippetSenderID: t.SnippetSenderID,
-		LastActivity:    t.LastActivity,
-		IsGroup:         !t.Type.IsOneToOne(),
-		IsEncrypted:     t.Type.IsWhatsApp(),
-		IsMuted:         t.MuteUntil == -1 || t.MuteUntil > time.Now().UnixMilli(),
-		IsMarketplace:   t.Type == table.MARKETPLACE,
-		RequestList:     t.RequestList(),
-		Participants:    make([]apiParticipant, 0, len(participants)),
+		ID:                      t.ID,
+		Name:                    t.Name,
+		AvatarURL:               t.AvatarURL,
+		Snippet:                 strings.ReplaceAll(t.Snippet, likeSticker, "👍"),
+		SnippetSenderID:         t.SnippetSenderID,
+		LastActivity:            t.LastActivity,
+		IsGroup:                 !t.Type.IsOneToOne(),
+		SupportsEveryoneMention: t.supportsEveryoneMention(),
+		IsEncrypted:             t.Type.IsWhatsApp(),
+		IsMuted:                 t.MuteUntil == -1 || t.MuteUntil > time.Now().UnixMilli(),
+		IsMarketplace:           t.Type == table.MARKETPLACE,
+		RequestList:             t.RequestList(),
+		Participants:            make([]apiParticipant, 0, len(participants)),
 	}
 	if t.Snippet == stickerSnippet {
 		// Messenger's snippet for stickers (including the big like); use the latest message instead.
@@ -1091,8 +1116,8 @@ func (s *Store) APIMessages(rows []*messageRow, selfID string) []apiMessage {
 		ids[i] = m.ID
 	}
 	reactions := s.Reactions(ids)
-	cardMessages := s.pollCardMessages() // message ID → the poll whose card it is
-	pinned := map[string]map[string]bool{} // thread → its pinned message IDs (cached per thread)
+	cardMessages := s.pollCardMessages(ids) // message ID → the poll whose card it is
+	pinned := map[string]map[string]bool{}  // thread → its pinned message IDs (cached per thread)
 	out := make([]apiMessage, len(rows))
 	for i, m := range rows {
 		out[i] = m.toAPI(selfID, reactions[m.ID])

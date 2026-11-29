@@ -1,11 +1,11 @@
 import Foundation
+import WebKit
 
 /// Imports the history of encrypted 1:1 chats from Messenger's web app (after it has been
 /// restored there with your PIN). The web app shows each message with its real message ID,
 /// so imported messages line up with ones the live connection delivers.
 ///
-/// Chats wait in a queue, as they take turns with the page: the open chat first, then (after
-/// a restore) the recent ones. Each chat remembers the stretch of its history that's imported
+/// The open chat takes priority over a bulk cache. Each chat remembers the stretch that's imported
 /// (its coverage, kept across launches), so opening it again only reads what's newer, and
 /// scrolling to its top reads the next batch before it, again and again until the chat's start.
 /// The page always loads a chat from its newest message back, so an import scrolls past the
@@ -38,6 +38,82 @@ final class WebHistoryImporter {
         var opened = true
     }
 
+    enum CacheState { case inactive, running, paused }
+    private enum CacheSource: String, Codable { case embedded, safari }
+
+    private struct CacheJob: Codable {
+        let threadID: String
+        var triedAgain = false
+    }
+
+    private struct CacheRun: Codable {
+        var id = UUID()
+        var revision: Int? = 6
+        var paused = false
+        var pauseReason: String?
+        var consecutivePageFailures: Int?
+        var discovered = false
+        var reachedListEnd = false
+        var jobs: [CacheJob] = []
+        var total = 0
+        var cached = 0
+        var incomplete = 0
+        var source: CacheSource?
+    }
+
+    private final class SafariCacheSession {
+        private var tab: SafariJavaScript.CacheTab?
+        private var path: String?
+
+        func open(path: String, accountID: String) async throws -> SafariJavaScript.CacheTab {
+            if let tab {
+                if self.path != path {
+                    do { try await tab.navigate(to: path) }
+                    catch {
+                        await close()
+                        throw error
+                    }
+                }
+                self.path = path
+                return tab
+            }
+            let opened = try await SafariJavaScript.openCache(path: path, accountID: accountID)
+            tab = opened
+            self.path = path
+            try Task.checkCancellation()
+            return opened
+        }
+
+        func close() async {
+            let owned = tab
+            tab = nil
+            path = nil
+            await owned?.close()
+        }
+    }
+
+    var cacheState: CacheState {
+        guard let cache else { return .inactive }
+        return cache.paused ? .paused : .running
+    }
+    var isSafariCacheRunning: Bool { cache?.source == .safari && cacheState == .running }
+    private var queueTask: Task<Void, Never>?
+    private var closingSafariForQuit = false
+    private var safariQueueOwnsWindow = false
+    var hasSafariCacheAtQuit: Bool { queueTask != nil && (safariQueueOwnsWindow || isSafariCacheRunning) }
+
+    private var cache: CacheRun? {
+        didSet {
+            let data = cache.flatMap { try? JSONEncoder().encode($0) }
+            UserDefaults.standard.set(data, forKey: Self.cacheKey)
+        }
+    }
+    private var cacheResult: ActivityItem?
+    private var currentIsCacheJob = false
+    private var cacheDiscovery: Task<Bool, Never>?
+    private var cacheImport: Task<(Outcome, String), Never>?
+    private static let cacheKey = Accounts.defaultsKey("WebHistoryBulkCache")
+
     /// Chats whose history the web app couldn't show (not restored there with the PIN yet).
     private(set) var needsRestore: Set<String> = []
     /// Whether the encrypted chats need restoring with the PIN: the last import that found out
@@ -63,13 +139,11 @@ final class WebHistoryImporter {
 
     private static let retryDelay: TimeInterval = 120
     private static let maxTries = 6
-    /// How many of the most recent encrypted chats are imported after a restore.
-    private static let recentChatCount = 15
     /// How many messages an import reads (new ones; the imported stretch is skipped).
     private static let batchSize = 400
-    /// For background imports (the recent chats after a restore): enough for the chat to show
-    /// its latest messages, so all of them are done soon. Scrolling up loads the rest.
+    /// For a brief restore check, enough to tell whether the web app can show recent messages.
     private static let backgroundBatchSize = 40
+    /// Checkpoint long runs and keep each message and image transfer smaller.
     /// For this long after a restore, the web app may still be downloading the history.
     private static let restoringPeriod: TimeInterval = 30 * 60
     private static let restoredAtKey = Accounts.defaultsKey("WebRestoredAt")
@@ -100,6 +174,8 @@ final class WebHistoryImporter {
         var coverage: [String: Coverage] = [:]
         /// Chats whose start the web app showed: there's nothing older to read.
         var reachedStart: Set<String> = []
+        var checkedOlderStart: Bool? = true
+        var pagingVersion: Int? = 1
     }
 
     private static let savedKey = Accounts.defaultsKey("WebHistoryImporterState")
@@ -115,6 +191,23 @@ final class WebHistoryImporter {
     private init() {
         saved = UserDefaults.standard.data(forKey: Self.savedKey)
             .flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
+        if saved.checkedOlderStart != true {
+            // Earlier builds could infer an end from a single newly rendered row.
+            saved.reachedStart.removeAll()
+            saved.coverage = saved.coverage.filter { $0.value.oldest < $0.value.newest }
+            saved.checkedOlderStart = true
+        }
+        if saved.pagingVersion != 1 {
+            saved.reachedStart.removeAll()
+            saved.pagingVersion = 1
+        }
+        cache = UserDefaults.standard.data(forKey: Self.cacheKey)
+            .flatMap { try? JSONDecoder().decode(CacheRun.self, from: $0) }
+        if var previous = cache, previous.revision != 6 {
+            previous.discovered = false
+            previous.revision = 6
+            cache = previous
+        }
     }
 
     /// The imports still to do (running, queued, or waiting to be tried again), kept so that
@@ -128,7 +221,8 @@ final class WebHistoryImporter {
     private static let pendingKey = Accounts.defaultsKey("WebHistoryImporterPending")
 
     private func savePending() {
-        let pending = Pending(jobs: (current.map { [$0] } ?? []) + queue, retryAt: retryAt)
+        let openJobs = currentIsCacheJob ? [] : current.map { [$0] } ?? []
+        let pending = Pending(jobs: openJobs + queue, retryAt: retryAt)
         if let data = try? JSONEncoder().encode(pending) {
             UserDefaults.standard.set(data, forKey: Self.pendingKey)
         }
@@ -183,25 +277,54 @@ final class WebHistoryImporter {
     }
 
     // What the collect script returns (decoded off the main actor).
-    nonisolated private struct Result: Decodable {
+    nonisolated private struct Result: Decodable, Sendable {
         let messages: [Message]
         let error: String?
         /// The page showed the chat's first message.
         let reachedStart: Bool?
         /// It scrolled back into the imported stretch (so everything newer is read).
         let overlap: Bool?
+        let touchedCoverage: Bool?
+        let stopped: Bool?
+        let paging: Paging?
+        let viewport: Viewport?
+        let needsPIN: Bool?
         /// Messages imported before that show reactions.
         let reacted: [Reacted]?
     }
 
+    nonisolated struct Viewport: Decodable, Equatable, Sendable {
+        let position: Int
+        let extent: Int
+        let oldest: Int64
+        let newest: Int64
+        let matched: Int
+        let remaining: Int
+        let atEdge: Bool
+        let loading: Bool
+        let startCard: Bool
+    }
+
+    /// Structural diagnostics for blank batches. No message content or row IDs.
+    nonisolated private struct Paging: Decodable, Sendable {
+        let layout: String
+        let initialRows: Int
+        let coveredRows: Int
+        let olderRows: Int
+        let steps: Int
+        let moved: Bool
+        let atEdge: Bool
+        let extent: Int
+    }
+
     /// The reactions on a message imported before.
-    nonisolated struct Reacted: Codable {
+    nonisolated struct Reacted: Codable, Sendable {
         let domID: String
         let fromMe: Bool
         let reactions: [Reaction]
     }
 
-    nonisolated struct Message: Codable {
+    nonisolated struct Message: Codable, Sendable {
         let domID: String
         let fromMe: Bool
         let text: String
@@ -212,23 +335,32 @@ final class WebHistoryImporter {
     }
 
     /// A reaction pill: its emoji and how many people reacted (the page doesn't say who).
-    nonisolated struct Reaction: Codable {
+    nonisolated struct Reaction: Codable, Sendable {
         let emojis: [String]
         let count: Int
     }
 
-    nonisolated struct Link: Codable {
+    nonisolated struct Link: Codable, Sendable {
         let url: String
         let title: String
         let description: String
         let image: Image?
     }
 
-    nonisolated struct Image: Codable {
+    nonisolated struct Image: Codable, Sendable {
         let data: String
         let mimeType: String
         let width: Int
         let height: Int
+    }
+
+    /// The user exposed these rows by scrolling in Messenger. A snapshot can cover
+    /// disconnected pages, so keep the saved messages without extending coverage.
+    func receivedVisibleHistory(threadID: String) {
+        needsRestore.remove(threadID)
+        isRestoreNeeded = !needsRestore.isEmpty
+        saved.reachedStart.remove(threadID)
+        stateChanged(threadID)
     }
 
     /// Forgets everything (the account logged out). An import still reading the page may never
@@ -240,7 +372,14 @@ final class WebHistoryImporter {
         done = []
         queue = []
         current = nil
+        currentIsCacheJob = false
         isRunning = false
+        cacheDiscovery?.cancel()
+        cacheDiscovery = nil
+        cacheImport?.cancel()
+        cacheImport = nil
+        cache = nil
+        cacheResult = nil
         retryAt = [:]
         tries = [:]
         oldest = [:]
@@ -260,7 +399,16 @@ final class WebHistoryImporter {
     /// The chat was opened: what's new in it is imported next.
     func importHistory(threadID: String) {
         guard !DemoMode.isOn, !done.contains(threadID), current?.threadID != threadID else { return }
+        if hasCompleteCache(threadID, lastActivity: ChatStore.shared.conversation(threadID)?.lastActivity ?? .max) {
+            return
+        }
         enqueueFirst(Job(threadID: threadID, mode: .latest))
+    }
+
+    private func hasCompleteCache(_ threadID: String, lastActivity: Int64) -> Bool {
+        guard saved.reachedStart.contains(threadID), let coverage = saved.coverage[threadID] else { return false }
+        let latestLocal = ChatStore.shared.messages(in: threadID).last?.timestamp ?? 0
+        return lastActivity <= max(coverage.newest, latestLocal)
     }
 
     /// The chat's stored messages were thrown away (Refresh): its history is read again from the
@@ -275,9 +423,22 @@ final class WebHistoryImporter {
     }
 
     /// Scrolled to the top of the chat: the batch before the imported messages is read next.
-    func loadEarlier(threadID: String) {
-        guard hasEarlier(threadID), !isPending(threadID) else { return }
+    func loadEarlier(threadID: String, followingUserScroll: Bool = false) {
+        guard !DemoMode.isOn, let chat = ChatStore.shared.conversation(threadID),
+              chat.isEncrypted, !chat.isGroup else { return }
+        if followingUserScroll {
+            // The first batch may still be queued or may not have found any history yet.
+            guard !saved.reachedStart.contains(threadID),
+                  !queue.contains(where: { $0.threadID == threadID && $0.mode == .earlier }),
+                  current?.threadID != threadID || current?.mode != .earlier || currentIsCacheJob else { return }
+        } else {
+            guard hasEarlier(threadID), !isPending(threadID) else { return }
+        }
         enqueueFirst(Job(threadID: threadID, mode: .earlier))
+        if !isSafariCacheRunning {
+            cacheDiscovery?.cancel()
+            cacheImport?.cancel()
+        }
     }
 
     /// The chat isn't shown anymore (another one was opened, or its window closed): what opening
@@ -327,8 +488,7 @@ final class WebHistoryImporter {
         runQueue()
     }
 
-    /// The encrypted chats were just restored with the PIN: everything is worth importing again,
-    /// and the recent chats are imported in the background.
+    /// The PIN restore can expose older history, so scan the available chats again.
     func restoreFinished() {
         CoreBridge.shared.log("WebHistoryImporter: restore finished")
         restoredAt = Date()
@@ -340,17 +500,24 @@ final class WebHistoryImporter {
         oldest = [:]
         // The restore can bring older messages.
         saved.reachedStart = []
-        importRecentChats()
+        guard cache?.source != .safari else { return }
+        cache = nil
+        startCache(source: .embedded)
     }
 
-    /// The chats are loaded (at launch): soon after a restore, the recent chats' import goes on.
+    /// Resume an explicit cache run even when idle Messenger web is disabled.
     func chatsLoaded() {
-        resumePending()
-        if isRestoring {
-            importRecentChats()
-        } else if restoredAt == nil {
-            checkRestore()
+        if UserDefaults.standard.bool(forKey: "CacheEncryptedHistoryOnLaunch") {
+            cacheAll()
+        } else if isSafariCacheRunning {
+            // A browser session always starts from an explicit Cache or Resume action.
+            pauseCache()
+        } else if cacheState == .running {
+            runQueue()
         }
+        guard WebSyncController.keepsAlive else { return }
+        resumePending()
+        if restoredAt == nil, cacheState == .inactive { checkRestore() }
     }
 
     /// Finds out early whether the encrypted chats need the PIN (e.g. after a new login), so the
@@ -370,48 +537,264 @@ final class WebHistoryImporter {
         }
     }
 
-    private func importRecentChats() {
-        let generation = self.generation
-        Task {
-            // The chat list maps the chats to the web app's.
-            await WebChatImporter.shared.runOnce()
-            guard generation == self.generation else { return }
-            let recent = ChatStore.shared.conversations.filter { $0.isEncrypted && !$0.isGroup }.prefix(Self.recentChatCount)
-            for conversation in recent where !isPending(conversation.id) {
-                queue.append(Job(threadID: conversation.id, mode: .latest, opened: false))
-                stateChanged(conversation.id)
-            }
-            runQueue()
+    func cacheAll() {
+        startCache(source: .safari)
+    }
+
+    private func startCache(source: CacheSource) {
+        guard !DemoMode.isOn, ChatStore.shared.account != nil else { return }
+        if var run = cache, (run.source ?? .embedded) == source {
+            run.paused = false
+            run.pauseReason = nil
+            run.consecutivePageFailures = nil
+            cache = run
+        } else {
+            // Keep the pending order from the embedded queue. Safari can also revisit chats
+            // that previously ended at an incomplete boundary. Database IDs prevent duplicates.
+            cache = CacheRun(jobs: cache?.jobs.map { CacheJob(threadID: $0.threadID) } ?? [], source: source)
         }
+        cacheResult = nil
+        notifyActivity()
+        runQueue()
+    }
+
+    func pauseCache() {
+        cache?.paused = true
+        cacheDiscovery?.cancel()
+        cacheImport?.cancel()
+        notifyActivity()
+    }
+
+    /// Give the foreground PIN flow the page. The interrupted batch stays queued.
+    func yieldToRestore() {
+        guard !isSafariCacheRunning else { return }
+        cacheDiscovery?.cancel()
+        cacheImport?.cancel()
+    }
+
+    func resumeAfterRestore() {
+        if cacheState == .running { runQueue() }
+    }
+
+    func closeSafariCacheForQuit() async {
+        closingSafariForQuit = true
+        pauseCache()
+        await queueTask?.value
+    }
+
+    private func notifyActivity() {
+        NotificationCenter.default.post(name: Self.activityDidChange, object: self)
+    }
+
+    private func discoverCacheChats(generation: Int, safari: SafariCacheSession) async {
+        guard let id = cache?.id else { return }
+        let usingSafari = cache?.source == .safari
+        if usingSafari { safariQueueOwnsWindow = true }
+        let task = Task {
+            guard usingSafari else { return await WebChatImporter.shared.discoverAll() }
+            guard let accountID = ChatStore.shared.account?.id else { return false }
+            do {
+                var path = WebSyncController.idlePath
+                // A known chat also works on Messenger layouts that redirect the inbox.
+                let preferred = [cache?.jobs.first?.threadID, ChatStore.shared.conversations.first(where: {
+                    $0.isEncrypted && !$0.isGroup && !$0.isRequest
+                })?.id].compactMap { $0 }
+                for threadID in preferred {
+                    if let candidate = await ChatStore.shared.webPath(for: threadID), candidate.hasPrefix("/messages/e2ee/t/") {
+                        path = candidate
+                        break
+                    }
+                }
+                try Task.checkCancellation()
+                let tab = try await safari.open(path: path, accountID: accountID)
+                return try await WebChatImporter.shared.discoverAll(in: tab, path: path, accountID: accountID)
+            } catch is CancellationError {
+                return false
+            } catch {
+                if !Task.isCancelled { pauseSafariCache(reason: error.localizedDescription, cacheID: id) }
+                return false
+            }
+        }
+        cacheDiscovery = task
+        let reachedListEnd = await task.value
+        guard generation == self.generation, cache?.id == id else { return }
+        cacheDiscovery = nil
+        guard !task.isCancelled, cacheState == .running else { return }
+        await ChatStore.shared.loadConversations()
+        guard generation == self.generation, var run = cache, run.id == id else { return }
+        let chats = ChatStore.shared.conversations.filter { $0.isEncrypted && !$0.isGroup && !$0.isRequest }
+        // Timestamp coverage from earlier importers could contain gaps. Walk actual
+        // viewports and let the core deduplicate by message ID.
+        run.total = chats.count
+        run.cached = 0
+        run.incomplete = 0
+        let available = Set(chats.map(\.id))
+        var planned = Set<String>()
+        run.jobs = (run.jobs.map(\.threadID) + chats.map(\.id))
+            .filter { available.contains($0) && planned.insert($0).inserted }
+            .map { CacheJob(threadID: $0) }
+        run.discovered = true
+        run.reachedListEnd = reachedListEnd
+        cache = run
+        notifyActivity()
     }
 
     /// Imports the queued chats one after the other.
     private func runQueue() {
-        guard !isRunning else { return }
+        guard !isRunning, !closingSafariForQuit else { return }
         isRunning = true
         let generation = self.generation
-        Task {
-            while generation == self.generation, !queue.isEmpty {
-                let job = queue.removeFirst()
-                current = job
-                currentStarted = Date()
-                currentStopped = false
-                currentIsFirstRead = job.mode == .latest && saved.coverage[job.threadID] == nil
-                stage = .startingWebApp
-                stateChanged(job.threadID)
-                let (outcome, summary) = await importOnce(job)
-                guard generation == self.generation else { return }
-                current = nil
-                if currentStopped {
-                    // Nothing changes: the chat is read again when it's opened.
-                    CoreBridge.shared.log("WebHistoryImporter: \(job.threadID) import stopped")
-                } else {
-                    finish(job, outcome, summary: summary)
+        queueTask = Task {
+            let safari = SafariCacheSession()
+            let retainsWebPage = !isSafariCacheRunning
+            let run: @MainActor () async -> Void = { [self] in
+                while generation == self.generation, !closingSafariForQuit {
+                    // A request for Safari may arrive during one ordinary WebKit import.
+                    if retainsWebPage, isSafariCacheRunning { break }
+                    if !isSafariCacheRunning, safariQueueOwnsWindow {
+                        await safari.close()
+                        if generation == self.generation { safariQueueOwnsWindow = false }
+                    }
+                    if queue.isEmpty, cacheState != .running { break }
+                    if queue.isEmpty, !isSafariCacheRunning, WebSyncController.shared.restoreIsRequested { break }
+                    if queue.isEmpty, cache?.discovered == false {
+                        await discoverCacheChats(generation: generation, safari: safari)
+                        continue
+                    }
+                    let cacheJob = queue.isEmpty ? cache?.jobs.first : nil
+                    if queue.isEmpty, cacheJob == nil {
+                        finishCacheRun()
+                        break
+                    }
+                    let cacheID = cache?.id
+                    let job = cacheJob.map { Job(threadID: $0.threadID, mode: .earlier, opened: false) } ?? queue.removeFirst()
+                    let previousOldest = saved.coverage[job.threadID]?.oldest
+                    current = job
+                    currentIsCacheJob = cacheJob != nil
+                    currentStarted = Date()
+                    currentStopped = false
+                    currentIsFirstRead = job.mode == .latest && previousOldest == nil
+                    stage = .startingWebApp
+                    stateChanged(job.threadID)
+                    let result: (Outcome, String)
+                    if cacheJob != nil {
+                        let usingSafari = isSafariCacheRunning
+                        if usingSafari { safariQueueOwnsWindow = true }
+                        let task = Task {
+                            if usingSafari {
+                                return await cacheSafariHistory(threadID: job.threadID, cacheID: cacheID, generation: generation, safari: safari)
+                            }
+                            return await cacheVisibleHistory(threadID: job.threadID, cacheID: cacheID, generation: generation)
+                        }
+                        cacheImport = task
+                        result = await task.value
+                        if generation == self.generation { cacheImport = nil }
+                    } else {
+                        result = await importOnce(job)
+                    }
+                    guard generation == self.generation else { return }
+                    let (outcome, summary) = result
+                    current = nil
+                    currentIsCacheJob = false
+                    if let cacheJob {
+                        if cache?.id == cacheID {
+                            finishCacheJob(cacheJob, outcome, summary: summary)
+                        }
+                    } else if currentStopped {
+                        // Nothing changes: the chat is read again when it's opened.
+                        CoreBridge.shared.log("WebHistoryImporter: \(job.threadID) import stopped")
+                    } else {
+                        finish(job, outcome, summary: summary)
+                    }
+                    stateChanged(job.threadID)
                 }
-                stateChanged(job.threadID)
             }
-            if generation == self.generation { isRunning = false }
+            if retainsWebPage { await WebSyncController.shared.withRetainedPage(run) }
+            else { await run() }
+            await safari.close()
+            if generation == self.generation {
+                safariQueueOwnsWindow = false
+                isRunning = false
+                queueTask = nil
+                if !queue.isEmpty || isSafariCacheRunning { runQueue() }
+            }
         }
+    }
+
+    private func pauseSafariCache(reason: String, cacheID: UUID?) {
+        guard cache?.id == cacheID, cache?.source == .safari else { return }
+        cache?.paused = true
+        cache?.pauseReason = reason
+        notifyActivity()
+    }
+
+    private func finishCacheJob(_ job: CacheJob, _ outcome: Outcome, summary: String) {
+        guard var run = cache, run.jobs.first?.threadID == job.threadID else { return }
+        run.jobs.removeFirst()
+        let result: Record.Result
+        if case .notReady = outcome {
+            run.consecutivePageFailures = (run.consecutivePageFailures ?? 0) + 1
+        } else if case .complete = outcome {
+            run.consecutivePageFailures = nil
+        }
+        switch outcome {
+        case .complete:
+            run.cached += 1
+            result = .done
+        case .moreMayCome:
+            if !job.triedAgain, !run.jobs.isEmpty {
+                var retry = job
+                retry.triedAgain = true
+                run.jobs.append(retry)
+                result = .retrying
+            } else {
+                run.incomplete += 1
+                result = .failed
+            }
+        case .needsRestore:
+            // Keep the checkpoint. Resuming after entering the PIN will retry this chat.
+            run.paused = true
+            run.jobs.insert(job, at: 0)
+            needsRestore.insert(job.threadID)
+            isRestoreNeeded = true
+            result = .needsRestore
+        case .failed:
+            run.incomplete += 1
+            result = .failed
+        case .notReady:
+            if (run.consecutivePageFailures ?? 0) >= 3 {
+                run.paused = true
+                run.pauseReason = "Paused after repeated Messenger page failures. Resume to retry."
+                run.jobs.insert(job, at: 0)
+                result = .failed
+            } else if !job.triedAgain {
+                var retry = job
+                retry.triedAgain = true
+                run.jobs.append(retry)
+                result = .retrying
+            } else {
+                run.incomplete += 1
+                result = .failed
+            }
+        case .paused:
+            return
+        }
+        cache = run
+        record(threadID: job.threadID, mode: .earlier, result: result, summary: summary)
+    }
+
+    private func finishCacheRun() {
+        guard let run = cache else { return }
+        var status = "Cached \(run.cached) of \(run.total) chats."
+        if run.incomplete > 0 { status += " \(run.incomplete) could not be fully cached." }
+        if !run.reachedListEnd { status += " Some chats could not be found or matched on Messenger web." }
+        cacheResult = ActivityItem(threadID: nil, section: .done,
+                                   kind: run.incomplete == 0 && run.reachedListEnd ? .done : .failed,
+                                   title: run.source == .safari ? "Encrypted history cache in Safari" : "Encrypted history cache",
+                                   status: status, progress: nil, date: Date(),
+                                   duration: nil, name: "Encrypted Chats")
+        cache = nil
+        notifyActivity()
     }
 
     private enum Outcome {
@@ -423,6 +806,10 @@ final class WebHistoryImporter {
         case needsRestore
         /// Something went wrong; it's tried again when the chat is opened.
         case failed
+        /// Messenger did not load the intended chat or show its history.
+        case notReady
+        /// The queued batch was paused before it opened a page.
+        case paused
     }
 
     /// The page showed no messages, or placeholders instead of them. Right after it loads, the
@@ -461,11 +848,17 @@ final class WebHistoryImporter {
                 done.insert(threadID)
                 result = .done
             }
-        case .failed:
+        case .failed, .notReady:
             result = .failed
+        case .paused:
+            return
         }
-        let record = Record(threadID: threadID, mode: job.mode, started: currentStarted, ended: Date(), result: result, summary: summary)
-        log.insert(record, at: 0)
+        record(threadID: threadID, mode: job.mode, result: result, summary: summary)
+    }
+
+    private func record(threadID: String, mode: Mode, result: Record.Result, summary: String) {
+        log.insert(Record(threadID: threadID, mode: mode, started: currentStarted, ended: Date(), result: result, summary: summary), at: 0)
+        if log.count > 100 { log.removeLast() }
     }
 
     /// Imports the chat again at `date` (by default after `retryDelay`).
@@ -476,7 +869,8 @@ final class WebHistoryImporter {
         Task {
             try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
             // Opened meanwhile (imported then), or logged out.
-            guard generation == self.generation, retryAt.removeValue(forKey: threadID) != nil else { return }
+            guard generation == self.generation, retryAt[threadID] == date else { return }
+            retryAt[threadID] = nil
             if !queue.contains(where: { $0.threadID == threadID }) {
                 queue.append(Job(threadID: threadID, mode: .latest, opened: false))
             }
@@ -490,35 +884,271 @@ final class WebHistoryImporter {
         NotificationCenter.default.post(name: Self.activityDidChange, object: self)
     }
 
+    private func cacheSafariHistory(threadID: String, cacheID: UUID?, generation: Int,
+                                   safari: SafariCacheSession) async -> (Outcome, String) {
+        guard let accountID = ChatStore.shared.account?.id else { return (.paused, "Cache paused.") }
+        func stillCaching() -> Bool {
+            !Task.isCancelled && generation == self.generation && ChatStore.shared.account?.id == accountID
+                && cache?.id == cacheID && isSafariCacheRunning
+        }
+        guard stillCaching() else { return (.paused, "Cache paused.") }
+        do {
+            guard let path = await ChatStore.shared.webPath(for: threadID), path.hasPrefix("/messages/e2ee/t/"),
+                  let webID = path.split(separator: "/").last.map(String.init) else {
+                return (.failed, "Hermes couldn’t find a verified Messenger route for this chat.")
+            }
+            guard stillCaching() else { throw CancellationError() }
+            setStage(.safari("Opening the chat in Safari…"))
+            let tab = try await safari.open(path: path, accountID: accountID)
+            guard stillCaching() else { throw CancellationError() }
+            let report = try await SafariHistoryImporter.cache(path: path, webID: webID, accountID: accountID,
+                                                               expectedThreadID: threadID, tab: tab, isCurrent: stillCaching) {
+                if stillCaching() { self.setStage(.safari($0)) }
+            }
+            guard stillCaching() else { throw CancellationError() }
+            switch report.completion {
+            case .complete:
+                if let oldest = report.oldest {
+                    struct Params: Encodable { let threadID: String }
+                    struct Oldest: Decodable { let timestamp: Int64 }
+                    let stored = try await CoreBridge.shared.call("web.oldestEncrypted", Params(threadID: threadID), as: Oldest.self)
+                    guard stillCaching() else { throw CancellationError() }
+                    if stored.timestamp > 0, stored.timestamp < oldest - 5000 {
+                        return (.moreMayCome, "Safari stopped above older messages already saved in Hermes.")
+                    }
+                    saved.coverage[threadID] = Coverage(oldest: oldest, newest: report.newest)
+                    saved.reachedStart.insert(threadID)
+                }
+                return (.complete, report.summary)
+            case .incomplete: return (.moreMayCome, report.summary)
+            case .unavailable: return (.failed, report.summary)
+            case .needsPIN, .wrongChat:
+                pauseSafariCache(reason: report.summary, cacheID: cacheID)
+                return (.paused, report.summary)
+            }
+        } catch {
+            guard stillCaching() else { return (.paused, "Cache paused.") }
+            if let safariError = error as? SafariJavaScript.Failure {
+                switch safariError {
+                case .timeout, .snapshot: return (.notReady, error.localizedDescription)
+                default:
+                    pauseSafariCache(reason: error.localizedDescription, cacheID: cacheID)
+                    return (.paused, error.localizedDescription)
+                }
+            }
+            return (.notReady, error.localizedDescription)
+        }
+    }
+
+    /// Use the same visible-page parser as Import Visible Messages. Acknowledge each
+    /// snapshot in the database before scrolling, without skipping timestamp ranges.
+    private func cacheVisibleHistory(threadID: String, cacheID: UUID?, generation: Int) async -> (Outcome, String) {
+        let account = ChatStore.shared.account?.id
+        let web = WebSyncController.shared
+        func stillCaching() -> Bool {
+            !Task.isCancelled && generation == self.generation && ChatStore.shared.account?.id == account
+                && cache?.id == cacheID && cacheState == .running && !web.restoreIsRequested
+        }
+        guard stillCaching() else { return (.paused, "Cache paused.") }
+        setStage(.waitingForPage)
+        do {
+            guard let path = await ChatStore.shared.webPath(for: threadID),
+                  path.hasPrefix("/messages/e2ee/t/"),
+                  let webID = path.split(separator: "/").last.map(String.init),
+                  webID.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                return (.failed, "The chat isn’t mapped to Messenger web.")
+            }
+            let conversation = ChatStore.shared.conversation(threadID)
+            let startCardName = conversation?.realName ?? conversation?.name
+            CoreBridge.shared.log("WebHistoryImporter: starting automatic visible history")
+            return try await web.withExclusiveAccess(parks: false, foregroundCache: true, shouldStart: stillCaching) {
+                setStage(.openingChat)
+                try await web.navigate(toPath: path, fresh: true)
+                guard let page = web.liveWebView, stillCaching() else { throw CancellationError() }
+                setStage(.finding)
+                let trimmedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                func sameChat() -> Bool {
+                    guard let url = page.url, url.scheme == "https",
+                          url.host == "www.facebook.com" || url.host == "facebook.com" else { return false }
+                    return url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == trimmedPath
+                }
+                var recentIDs: [String] = []
+                var advance = false
+                var missing = 0
+                var stationary = 0
+                var quietEdge = 0
+                var previous: Viewport?
+                var moved = false
+                var observed = 0
+                var readable = 0
+                var inserted = 0
+                var locked = 0
+                var lastNewMessage = ContinuousClock.now
+                var pulseWhileLoading = false
+                var lastReloadOldest = Int64.max
+                var reloads = 0
+                var oldest = Int64.max
+                var passOldest = Int64.max
+                var newest: Int64 = 0
+                @MainActor func retryAtOldestEdge() async throws -> Bool {
+                    guard oldest < lastReloadOldest else { return false }
+                    lastReloadOldest = oldest
+                    reloads += 1
+                    CoreBridge.shared.log("WebHistoryImporter: refreshing a stalled Messenger chat (attempt \(reloads))")
+                    try await web.navigate(toPath: path, fresh: true)
+                    advance = false
+                    previous = nil
+                    missing = 0
+                    stationary = 0
+                    quietEdge = 0
+                    if locked > 0 { recentIDs.removeAll() }
+                    locked = 0
+                    pulseWhileLoading = false
+                    lastNewMessage = .now
+                    passOldest = .max
+                    return true
+                }
+                while stillCaching(), page === web.liveWebView {
+                    let retryLoader = advance && previous?.atEdge == true && previous?.loading == true
+                        && !pulseWhileLoading && ContinuousClock.now - lastNewMessage >= .seconds(8)
+                    pulseWhileLoading = pulseWhileLoading || retryLoader
+                    let script = Self.visibleSnapshotScript(userID: threadID, path: path, excluding: recentIDs,
+                                                           stepOlder: advance, retryLoader: retryLoader, startCardName: startCardName)
+                    let deadline = Date().addingTimeInterval(8)
+                    let value = try await web.runJavaScript(script) { !stillCaching() || Date() >= deadline }
+                    guard let json = value as? String else { return (.notReady, "Messenger returned an unreadable history snapshot.") }
+                    let result = try await Task.detached(priority: .utility) {
+                        try JSONDecoder().decode(Result.self, from: Data(json.utf8))
+                    }.value
+                    guard stillCaching(), page === web.liveWebView else { throw CancellationError() }
+                    if result.needsPIN == true { return (.needsRestore, "Messenger web is asking to unlock this history.") }
+                    guard result.stopped != true else { return (.notReady, "Messenger changed chats during import.") }
+                    guard sameChat(), let viewport = result.viewport, viewport.matched > 0 || viewport.startCard else {
+                        missing += 1
+                        if missing >= 15 { return (.notReady, result.error ?? "Messenger web didn’t show this chat’s message list.") }
+                        try await Task.sleep(for: .milliseconds(400))
+                        continue
+                    }
+                    missing = 0
+                    if viewport.oldest > 0 { oldest = min(oldest, viewport.oldest) }
+                    if viewport.oldest > 0, viewport.oldest < passOldest {
+                        passOldest = viewport.oldest
+                        lastNewMessage = .now
+                    }
+                    newest = max(newest, viewport.newest)
+                    let messages = result.messages.filter(Self.hasReadableContent)
+                    readable += messages.count
+                    if !messages.isEmpty {
+                        lastNewMessage = .now
+                        pulseWhileLoading = false
+                        struct Params: Encodable {
+                            let threadID: String
+                            let webID: String
+                            let messages: [Message]
+                            let preserveReadState = true
+                        }
+                        struct ImportResult: Decodable { let imported: Int; let unrestored: Int }
+                        let committed = try await CoreBridge.shared.call(
+                            "web.importMessages", Params(threadID: threadID, webID: webID, messages: messages), as: ImportResult.self
+                        )
+                        inserted += committed.imported
+                        locked += committed.unrestored
+                    }
+                    guard stillCaching(), page === web.liveWebView, sameChat() else { throw CancellationError() }
+                    // Bound the overlapping viewport cache. The database also deduplicates rows
+                    // across retries and app launches.
+                    // Leave unreadable rows eligible for an overlapping viewport after they render.
+                    let captured = viewport.remaining > result.messages.count ? result.messages : messages
+                    recentIDs = Array((recentIDs + captured.map(\.domID)).suffix(512))
+                    observed += messages.count
+                    setStage(.scrollingBack(mode: .earlier, hasCoverage: false, fresh: observed, older: observed, skipped: 0))
+                    let changed = previous.map {
+                        $0.position != viewport.position || $0.extent != viewport.extent || $0.oldest != viewport.oldest
+                    } ?? true
+                    moved = moved || (previous != nil && changed)
+                    let exhaustedViewport = viewport.remaining <= result.messages.count
+                    let confirmedStart = viewport.startCard && exhaustedViewport && !viewport.loading
+                    quietEdge = viewport.atEdge && exhaustedViewport && !viewport.loading && !changed ? quietEdge + 1 : 0
+                    stationary = !changed && exhaustedViewport && messages.isEmpty ? stationary + 1 : 0
+                    if confirmedStart || quietEdge >= 7 {
+                        if !confirmedStart, viewport.extent > 0, try await retryAtOldestEdge() { continue }
+                        if locked > 0 {
+                            return (.moreMayCome, "Saved \(inserted) new messages. Messenger hasn’t unlocked some rows yet.")
+                        }
+                        guard readable > 0 else {
+                            return (.notReady, "Messenger web did not show readable messages in this chat.")
+                        }
+                        struct Params: Encodable { let threadID: String }
+                        struct Oldest: Decodable { let timestamp: Int64 }
+                        let stored = try await CoreBridge.shared.call("web.oldestEncrypted", Params(threadID: threadID), as: Oldest.self)
+                        guard stillCaching(), page === web.liveWebView, sameChat() else { throw CancellationError() }
+                        guard oldest < .max, confirmedStart || moved || viewport.extent == 0,
+                              stored.timestamp == 0 || stored.timestamp >= oldest - 5000 else {
+                            return (.failed, "Saved \(inserted) new messages. Messenger didn’t expose the previously cached start of this chat.")
+                        }
+                        saved.coverage[threadID] = Coverage(oldest: oldest, newest: newest)
+                        saved.reachedStart.insert(threadID)
+                        needsRestore.remove(threadID)
+                        isRestoreNeeded = !needsRestore.isEmpty
+                        let edge = confirmedStart ? "the conversation start card" : "a quiet edge"
+                        CoreBridge.shared.log("WebHistoryImporter: automatic visible history reached \(edge), observed=\(observed) inserted=\(inserted)")
+                        if confirmedStart { return (.complete, "Reached the start of the chat. Saved \(inserted) new messages.") }
+                        return (.complete, "Saved \(inserted) new messages from Messenger’s available history.")
+                    }
+                    if stationary >= 15 || ContinuousClock.now - lastNewMessage >= .seconds(45) {
+                        if try await retryAtOldestEdge() { continue }
+                        CoreBridge.shared.log("WebHistoryImporter: automatic visible history stopped advancing, atEdge=\(viewport.atEdge) loading=\(viewport.loading)")
+                        return (.moreMayCome, "Saved \(inserted) new messages before Messenger stopped loading older history.")
+                    }
+                    previous = viewport
+                    advance = exhaustedViewport
+                }
+                return (.paused, "Cache paused.")
+            }
+        } catch {
+            if !stillCaching() { return (.paused, "Cache paused.") }
+            CoreBridge.shared.log("WebHistoryImporter: automatic visible history interrupted: \(error.localizedDescription)")
+            return (.notReady, error.localizedDescription)
+        }
+    }
+
     /// Reads the chat from the web app and stores what's new; also says what it found.
     private func importOnce(_ job: Job) async -> (Outcome, String) {
         let threadID = job.threadID
         let account = ChatStore.shared.account?.id
+        let generation = self.generation
+        func currentAccount() -> Bool {
+            generation == self.generation && ChatStore.shared.account?.id == account
+        }
         do {
-            struct WebIDResult: Decodable { let webID: String }
             struct Params: Encodable { let threadID: String }
             struct PathResult: Decodable { let path: String }
-            let webID = try await CoreBridge.shared.call("web.threadWebID", Params(threadID: threadID), as: WebIDResult.self).webID
-            let path = try await CoreBridge.shared.call("web.threadPath", Params(threadID: threadID), as: PathResult.self).path
-            guard !webID.isEmpty, !path.isEmpty else {
+            let params = Params(threadID: threadID)
+            var path = try await CoreBridge.shared.call("web.threadPath", params, as: PathResult.self).path
+            guard generation == self.generation, !currentStopped else { throw CancellationError() }
+            if path.isEmpty {
+                // A newly opened chat may not have a saved web ID. Discover it on demand.
+                await WebChatImporter.shared.runOnce()
+                path = try await CoreBridge.shared.call("web.threadPath", params, as: PathResult.self).path
+            }
+            guard generation == self.generation, !currentStopped else { throw CancellationError() }
+            guard !path.isEmpty else {
                 CoreBridge.shared.log("WebHistoryImporter: no web chat known for \(threadID)")
-                return (.needsRestore, "The chat isn't on Messenger web's chat list yet.")
+                return (.needsRestore, "The chat isn't mapped to Messenger web.")
             }
             let web = WebSyncController.shared
-            setStage(.startingWebApp)
-            guard await web.start(showWindow: false) else {
-                return (.failed, "Messenger web couldn't be started.")
-            }
             let coverage = saved.coverage[threadID]
-            CoreBridge.shared.log("WebHistoryImporter: \(threadID) → web chat \(webID), reading \(job.mode.rawValue)")
+            CoreBridge.shared.log("WebHistoryImporter: \(threadID) → \(path), reading \(job.mode.rawValue)")
             setStage(.waitingForPage)
             let batch = job.opened ? Self.batchSize : Self.backgroundBatchSize
-            let script = Self.collectScript(userID: threadID, mode: job.mode, batch: batch, coverage: coverage)
-            let result = try await web.withExclusiveAccess {
+            let script = Self.collectScript(userID: threadID, path: path, mode: job.mode, batch: batch, coverage: coverage)
+            let json = try await web.withExclusiveAccess(prioritizing: job.opened, shouldStart: {
+                currentAccount() && !self.currentStopped
+            }) {
                 // Closed while it waited for the page.
                 guard !currentStopped else { throw CancellationError() }
                 setStage(.openingChat)
-                await web.navigate(toPath: path, fresh: true)
+                try await web.navigate(toPath: path, fresh: true)
                 setStage(.finding)
                 // The collect script reports where it is in window.__mmImport.
                 var lastProgress: Progress?
@@ -526,6 +1156,7 @@ final class WebHistoryImporter {
                 let poll = Task {
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .milliseconds(500))
+                        guard !Task.isCancelled else { return }
                         guard let progress = try? await web.evaluate("return JSON.stringify(window.__mmImport || {})", as: Progress.self),
                               !Task.isCancelled else { continue }
                         if progress != lastProgress {
@@ -538,40 +1169,55 @@ final class WebHistoryImporter {
                 defer { poll.cancel() }
                 do {
                     // No progress for a while: the script is stuck (or its page was replaced).
-                    return try await web.evaluate(script, as: Result.self) {
-                        Date().timeIntervalSince(lastChange) > Self.stallTimeout
+                    let value = try await web.runJavaScript(script) {
+                        self.currentStopped || Date().timeIntervalSince(lastChange) > Self.stallTimeout
                     }
+                    guard let json = value as? String else { throw CoreBridge.CoreError(message: "Script returned no JSON") }
+                    return json
                 } catch {
-                    CoreBridge.shared.log("WebHistoryImporter: \(threadID): \(error.localizedDescription); reloading the page")
-                    await web.reloadPage()
+                    if WebSyncController.keepsAlive, generation == self.generation { await web.reloadPage() }
                     throw error
                 }
             }
+            guard generation == self.generation, !currentStopped else { throw CancellationError() }
+            let result = try await Task.detached(priority: .userInitiated) {
+                try JSONDecoder().decode(Result.self, from: Data(json.utf8))
+            }.value
+            try Task.checkCancellation()
             if let error = result.error {
                 CoreBridge.shared.log("WebHistoryImporter: \(threadID): \(error)")
+                return (.notReady, error)
+            }
+            if result.stopped == true { return (.notReady, "Messenger changed chats before the batch could be read.") }
+            if job.mode == .earlier, let paging = result.paging {
+                CoreBridge.shared.log("WebHistoryImporter: older paging layout=\(paging.layout) extent=\(paging.extent)"
+                    + " steps=\(paging.steps) moved=\(paging.moved) edge=\(paging.atEdge)"
+                    + " initial=\(paging.initialRows) covered=\(paging.coveredRows) older=\(paging.olderRows)")
+            }
+            let readable = result.messages.contains(where: Self.hasReadableContent)
+            if !readable, !result.messages.isEmpty, result.touchedCoverage != true {
+                return (.notReady, "Messenger web only rendered rows without readable messages.")
             }
             // Logged out (or in as someone else) while the page was read.
-            guard ChatStore.shared.account?.id == account else {
-                return (.failed, "Logged out while the chat was read.")
-            }
+            guard currentAccount() else { return (.failed, "Logged out while the chat was read.") }
             // Stopped part way: what was read is incomplete, so none of it is kept.
             guard !currentStopped else { return (.failed, "Stopped: the chat was closed.") }
             setStage(.saving(result.messages.count))
             struct ImportParams: Encodable { let threadID: String; let messages: [Message] }
             struct ImportResult: Decodable { let imported: Int; let unrestored: Int }
             let imported = try await CoreBridge.shared.call(
-                "web.importMessages", ImportParams(threadID: threadID, messages: result.messages), as: ImportResult.self
+                "web.importMessages", ImportParams(threadID: threadID, messages: result.messages),
+                as: ImportResult.self
             )
+            guard currentAccount() else { return (.failed, "Logged out while the chat was saved.") }
             CoreBridge.shared.log("WebHistoryImporter: \(threadID): collected \(result.messages.count), imported \(imported.imported), not restored \(imported.unrestored)")
             if let reacted = result.reacted, !reacted.isEmpty {
                 struct ReactedParams: Encodable { let threadID: String; let reacted: [Reacted] }
                 try await CoreBridge.shared.call("web.importReactions", ReactedParams(threadID: threadID, reacted: reacted))
             }
+            guard currentAccount() else { return (.failed, "Logged out while the chat was saved.") }
             // The core emits each stored message as an event, so open chats update by themselves.
 
-            if result.error != nil {
-                return (notRestoredOutcome(threadID), "Messenger web shows no messages in this chat.")
-            }
             if imported.unrestored > 0 {
                 let summary = "\(imported.unrestored) message\(imported.unrestored == 1 ? " isn't" : "s aren't") restored on Messenger web yet."
                 // Real messages next to the placeholders: the chat is restored, and the web app
@@ -586,10 +1232,13 @@ final class WebHistoryImporter {
             // isn't if an older encrypted message is stored (the page shows all of those). Stored
             // times are whole seconds and the page's come from message IDs, so the same message
             // can differ by up to a few seconds.
-            var reachedStart = result.reachedStart == true
+            // A short first read can be just the newest row while older history is loading.
+            let hasHistoryEvidence = result.touchedCoverage == true || result.messages.filter(Self.hasReadableContent).count > 1
+            var reachedStart = result.reachedStart == true && hasHistoryEvidence
             if reachedStart {
                 struct Oldest: Decodable { let timestamp: Int64 }
                 let oldestStored = try await CoreBridge.shared.call("web.oldestEncrypted", Params(threadID: threadID), as: Oldest.self).timestamp
+                guard currentAccount() else { return (.failed, "Logged out while the chat was saved.") }
                 let oldestRead = result.messages.compactMap { Self.timestamp(ofDOMID: $0.domID) }.min() ?? coverage?.oldest ?? .max
                 if oldestStored > 0, oldestStored < min(oldestRead, coverage?.oldest ?? .max) - 5000 {
                     CoreBridge.shared.log("WebHistoryImporter: \(threadID): loading stalled, not the chat's start")
@@ -597,6 +1246,9 @@ final class WebHistoryImporter {
                 }
             }
             updateCoverage(threadID, job: job, result: result, reachedStart: reachedStart)
+            if job.mode == .earlier, !readable, !reachedStart {
+                return (.failed, "Messenger web returned no older messages. Scroll up to retry.")
+            }
             let summary = Self.summary(job: job, result: result, reachedStart: reachedStart, imported: imported.imported, hadCoverage: coverage != nil)
             guard job.mode == .latest, isRestoring else { return (.complete, summary) }
             // Nothing new: the web app has all of it now (an empty chat is read again when it's
@@ -615,7 +1267,7 @@ final class WebHistoryImporter {
 
     /// Adds what was read to the chat's imported stretch.
     private func updateCoverage(_ threadID: String, job: Job, result: Result, reachedStart: Bool) {
-        let stamps = result.messages.compactMap { Self.timestamp(ofDOMID: $0.domID) }
+        let stamps = result.messages.filter(Self.hasReadableContent).compactMap { Self.timestamp(ofDOMID: $0.domID) }
         if let low = stamps.min(), let high = stamps.max() {
             if var coverage = saved.coverage[threadID], job.mode == .earlier || result.overlap == true {
                 coverage.oldest = min(coverage.oldest, low)
@@ -631,6 +1283,10 @@ final class WebHistoryImporter {
         if reachedStart {
             saved.reachedStart.insert(threadID)
         }
+    }
+
+    nonisolated private static func hasReadableContent(_ message: Message) -> Bool {
+        !message.text.isEmpty || !message.images.isEmpty || !message.links.isEmpty
     }
 
     private static func summary(job: Job, result: Result, reachedStart: Bool, imported: Int, hadCoverage: Bool) -> String {
@@ -691,6 +1347,7 @@ final class WebHistoryImporter {
     /// Where the running import is.
     private enum Stage {
         case startingWebApp
+        case safari(String)
         /// Another reader (the chat list, a chat's theme) is using the page.
         case waitingForPage
         case openingChat
@@ -709,6 +1366,7 @@ final class WebHistoryImporter {
                 ? "Waiting for the chat list to be read…"
                 : "Waiting for Messenger web to finish another task…"
             case .openingChat: return "Opening the chat on Messenger web…"
+            case .safari(let status): return status
             case .finding: return "Waiting for the messages to appear…"
             case .scrollingBack(let mode, let hasCoverage, let fresh, let older, let skipped):
                 switch mode {
@@ -733,6 +1391,7 @@ final class WebHistoryImporter {
             switch self {
             case .startingWebApp, .waitingForPage: return 0.02
             case .openingChat: return 0.05
+            case .safari: return 0.08
             case .finding: return 0.08
             case .scrollingBack: return 0.1 + 0.55 * (progress ?? 0)
             case .rendering(let fraction, _): return 0.65 + 0.2 * min(1, fraction)
@@ -785,6 +1444,29 @@ final class WebHistoryImporter {
     /// import, then the log of finished ones, the latest first.
     var activityItems: [ActivityItem] {
         var items: [ActivityItem] = []
+        if let cache {
+            let status: String
+            if cache.paused, let reason = cache.pauseReason {
+                status = reason
+            } else if cache.paused, currentIsCacheJob {
+                status = "Pausing after the current batch…"
+            } else if !cache.discovered {
+                status = cache.paused ? "Paused before finishing the chat list."
+                    : cache.source == .safari ? "Finding encrypted chats in Safari…" : "Finding encrypted chats on Messenger web…"
+            } else {
+                let prefix = cache.paused ? "Paused. " : ""
+                status = "\(prefix)\(cache.cached) of \(cache.total) chats cached."
+                    + (cache.incomplete > 0 ? " \(cache.incomplete) incomplete." : "")
+            }
+            let completed = cache.cached + cache.incomplete
+            items.append(ActivityItem(threadID: nil, section: cache.paused ? .upNext : .now,
+                                      kind: cache.paused ? .waiting : .running,
+                                      title: cache.source == .safari ? "Encrypted history cache in Safari" : "Encrypted history cache",
+                                      status: status, progress: cache.total > 0 ? Double(completed) / Double(cache.total) : nil,
+                                      date: nil, duration: nil, name: "Encrypted Chats"))
+        } else if let cacheResult {
+            items.append(cacheResult)
+        }
         for (index, job) in queue.enumerated() {
             let ahead = index + (current == nil ? 0 : 1)
             let status = ahead == 0 ? "Next" : "Waiting, \(ahead) before it"
@@ -839,10 +1521,35 @@ final class WebHistoryImporter {
     /// direction, text and inline images (as base64; the page already shows them decrypted).
     /// `latest` stops on reaching the imported stretch (or after a batch), `earlier` scrolls
     /// past it and stops after a batch of older messages. Both stop at the chat's start.
-    private static func collectScript(userID: String, mode: Mode, batch: Int, coverage: Coverage?) -> String {
-        """
+    static func visibleSnapshotScript(userID: String, path: String, excluding ids: [String],
+                                      stepOlder: Bool? = nil, retryLoader: Bool = false, startCardName: String? = nil,
+                                      inspectTimeline: Bool = false, retryQuietAt: Int64? = nil) -> String {
+        let excludes = (try? JSONEncoder().encode(ids)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        let name = (try? JSONEncoder().encode(startCardName)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
+        return collectScript(userID: userID, path: path, mode: .latest, batch: 36, coverage: nil,
+                             visibleExcludes: excludes, stepOlder: stepOlder.map { $0 ? "true" : "false" } ?? "null",
+                             retryLoader: retryLoader, startCardName: name, inspectTimeline: inspectTimeline,
+                             retryQuietAt: retryQuietAt.map(String.init) ?? "null")
+    }
+
+    private static func collectScript(userID: String, path: String, mode: Mode, batch: Int, coverage: Coverage?,
+                                      visibleExcludes: String = "null", stepOlder: String = "null", retryLoader: Bool = false,
+                                      startCardName: String = "null", inspectTimeline: Bool = false,
+                                      retryQuietAt: String = "null") -> String {
+        let webID = path.split(separator: "/").last.map(String.init) ?? userID
+        let route = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return """
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const MODE = '\(mode.rawValue)', BATCH = \(batch);
+        const EXCLUDED = \(visibleExcludes);
+        const STEP_OLDER = \(stepOlder);
+        const RETRY_LOADER = \(retryLoader);
+        const START_CARD_NAME = \(startCardName);
+        const INSPECT_TIMELINE = \(inspectTimeline);
+        const RETRY_QUIET_AT = \(retryQuietAt);
+        const AUTO = STEP_OLDER !== null;
+        const SNAPSHOT = EXCLUDED !== null;
+        const alreadySaved = new Set(EXCLUDED || []);
         // The imported stretch (message times): messages in it are skipped.
         const COV_FROM = \(coverage?.oldest ?? 0), COV_TO = \(coverage?.newest ?? -1);
         // Message IDs are milliseconds << 22 | random; 0 for IDs that aren't (before 2010).
@@ -854,29 +1561,210 @@ final class WebHistoryImporter {
         };
         const covered = ts => ts >= COV_FROM && ts <= COV_TO;
         // Read by the app while this runs (the Activity window).
-        const progress = p => { window.__mmImport = p; };
+        const progress = p => { if (!SNAPSHOT) window.__mmImport = p; };
         // Set by the app when the chat is closed (WebHistoryImporter.chatLeft): stop early.
-        window.__mmImportStop = false;
+        if (!SNAPSHOT) window.__mmImportStop = false;
         const STOPPED = JSON.stringify({ messages: [], stopped: true });
-        const stopped = () => window.__mmImportStop === true;
-        progress({ phase: 'finding' });
         let log = null;
-        for (let i = 0; i < 40; i++) {
-          if (stopped()) return STOPPED;
-          log = document.querySelector('[role="main"] [role="log"]');
-          if (log && log.querySelector('[data-message-id^="\(userID)@"]')) break;
-          await sleep(500);
+        const atChat = () => location.pathname.replace(new RegExp('/+$'), '') === '\(route)';
+        const stopped = () => (!SNAPSHOT && window.__mmImportStop === true) || (log !== null && (!log.isConnected || !atChat()));
+        const messageElements = root => Array.from(root.querySelectorAll('[data-message-id]')).filter(el => {
+          const id = el.getAttribute('data-message-id');
+          return (id.startsWith('\(userID)@msgr.') || id.startsWith('\(webID)@msgr.')) && tsOf(id) > 0;
+        });
+        const timelineElements = root => INSPECT_TIMELINE
+          ? Array.from(root.querySelectorAll('[data-message-id]')).filter(el => tsOf(el.getAttribute('data-message-id')) > 0)
+          : messageElements(root);
+        // Resource timing can observe completed main-page requests without intercepting them.
+        // Workers, requests still pending, and unavailable HTTP status codes are outside it.
+        const restoreProbe = (counts, payloadRows) => {
+          if (!INSPECT_TIMELINE) return undefined;
+          let requests = 0, requestStatuses = 0, requestErrors = 0;
+          const clock = globalThis.performance;
+          if (clock?.getEntriesByType) {
+            const since = clock.now() - 12000;
+            for (const entry of clock.getEntriesByType('resource')) {
+              if (!['fetch', 'xmlhttprequest'].includes(entry.initiatorType) || !entry.responseEnd || entry.responseEnd < since) continue;
+              requests++;
+              if (entry.responseStatus > 0) requestStatuses++;
+              if (entry.responseStatus >= 400) requestErrors++;
+            }
+          }
+          return { ready: document.readyState || 'unknown', visibility: document.visibilityState || 'unknown',
+                   ...counts, payloadRows, requests, requestStatuses, requestErrors };
+        };
+        const noMessages = error => {
+          const counts = INSPECT_TIMELINE && atChat() ? {
+            domRows: document.querySelectorAll('[role="main"] [data-message-id]').length,
+            visibleRows: 0, matchingRows: 0, loader: 'unavailable'
+          } : null;
+          return JSON.stringify({ messages: [], error, restoreDiagnostics: counts ? restoreProbe(counts, 0) : undefined });
+        };
+        const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        if ((AUTO || INSPECT_TIMELINE) && document.querySelectorAll('[role="dialog"], [role="alertdialog"]').length > 0) {
+          const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'));
+          if (dialogs.some(d => shown(d) && (d.querySelector('input[type="password"],input[autocomplete="one-time-code"],input[inputmode="numeric"]')
+              || /\\bPIN\\b/i.test(d.innerText || '')))) return JSON.stringify({ messages: [], needsPIN: true });
         }
-        if (!log || !log.querySelector('[data-message-id^="\(userID)@"]')) return JSON.stringify({ messages: [], error: 'no messages shown for this chat' });
-        await sleep(400);
-        const scroller = (() => {
-          for (let el = log; el; el = el.parentElement)
-            if (el.scrollHeight > el.clientHeight + 20 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) return el;
-          let best = null;
-          for (const el of log.querySelectorAll('*'))
-            if (el.scrollHeight > el.clientHeight + 20 && /(auto|scroll)/.test(getComputedStyle(el).overflowY) && (!best || el.scrollHeight > best.scrollHeight)) best = el;
-          return best;
-        })();
+        progress({ phase: 'finding' });
+        for (let i = 0; i < (SNAPSHOT ? 1 : 32); i++) {
+          if (stopped()) return STOPPED;
+          if (atChat()) {
+            const logs = Array.from(document.querySelectorAll('[role="main"] [role="log"]'));
+            const main = Array.from(document.querySelectorAll('[role="main"]'));
+            log = [...logs, ...main].find(candidate => timelineElements(candidate).length > 0) || null;
+            if (log) break;
+          }
+          if (!SNAPSHOT) await sleep(400);
+        }
+        if (!log) {
+          if (!atChat()) return noMessages('Messenger web redirected away from the requested chat.');
+          if (document.querySelector('[role="main"] [data-message-id]')) {
+            return noMessages('Messenger web showed message IDs that do not match this chat.');
+          }
+          return noMessages('Messenger web did not load this chat’s message list.');
+        }
+        if (!SNAPSHOT) await sleep(400);
+        if (stopped()) return STOPPED;
+        const findScroller = () => {
+          const rows = timelineElements(log);
+          const middle = rows[Math.floor(rows.length / 2)];
+          let scrollable = null;
+          for (let el = middle?.parentElement || log; el; el = el.parentElement) {
+            if (el.clientHeight <= 0 || !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) continue;
+            if (rows.length > 1 && el.contains && (!el.contains(rows[0]) || !el.contains(rows[rows.length - 1]))) continue;
+            if (el.scrollHeight > el.clientHeight + 2) return el;
+            scrollable ??= el;
+          }
+          return scrollable;
+        };
+        let scroller = findScroller();
+        if (MODE === 'earlier' && (!scroller || scroller.scrollHeight <= scroller.clientHeight)) {
+          await sleep(1200);
+          if (stopped()) return STOPPED;
+          scroller = findScroller();
+        }
+        const reverse = !!scroller && (scroller.scrollTop < -2 || getComputedStyle(scroller).flexDirection === 'column-reverse');
+        const scrollExtent = () => scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : 0;
+        const olderEdge = () => reverse ? -scrollExtent() : 0;
+        const newerEdge = () => reverse ? 0 : scrollExtent();
+        const atOlderEdge = () => !!scroller && scroller.scrollTop <= olderEdge() + 2;
+        const historyPane = scroller || log;
+        const inView = el => {
+          const view = scroller?.getBoundingClientRect() || { top: 0, bottom: innerHeight };
+          const r = el.getBoundingClientRect();
+          return r.height > 0 && r.bottom > view.top && r.top < view.bottom;
+        };
+        const historyLoading = () => {
+          const box = historyPane.getBoundingClientRect();
+          return historyPane.getAttribute('aria-busy') === 'true' ||
+            Array.from(historyPane.querySelectorAll('[role="progressbar"],[aria-busy="true"]')).some(el => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 && r.bottom > box.top && r.top < box.bottom;
+            });
+        };
+        // Some Messenger layouts draw the top spinner as an animated ring with no ARIA role.
+        const restoreLoader = () => {
+          const box = historyPane.getBoundingClientRect();
+          const visible = (el, r) => {
+            const style = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && r.bottom > box.top && r.top < box.bottom &&
+              style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.opacity !== '0';
+          };
+          if (historyPane.getAttribute('aria-busy') === 'true') return 'aria-busy';
+          for (const marker of historyPane.querySelectorAll('[role="progressbar"],[aria-busy="true"]')) {
+            if (visible(marker, marker.getBoundingClientRect())) {
+              return marker.getAttribute?.('aria-busy') === 'true' ? 'aria-busy' : 'progressbar';
+            }
+          }
+          const center = box.left + box.width / 2;
+          const limit = Math.min(box.bottom, box.top + 64);
+          const animated = el => el.getAnimations?.().some(animation => animation.playState === 'running') ||
+            (getComputedStyle(el).animationName || '').split(',').some(name => name.trim() && name.trim() !== 'none');
+          const scope = historyPane.parentElement?.parentElement || historyPane.parentElement || historyPane;
+          for (const ring of scope.querySelectorAll('svg, [role="status"], div[style]')) {
+            const r = ring.getBoundingClientRect();
+            if (r.width < 12 || r.width > 64 || r.height < 9 || r.height > 64 || r.width / r.height > 2.1 || r.top < box.top - 3 || r.bottom > limit + 3 ||
+                Math.abs(r.left + r.width / 2 - center) > Math.min(28, box.width / 10) || !visible(ring, r) ||
+                ring.closest('[data-message-id], [role="toolbar"], [role="banner"], [role="complementary"]')) continue;
+            const parts = Array.from(ring.querySelectorAll('circle, path, animate, animateTransform'));
+            const border = getComputedStyle(ring);
+            const drawsRing = parts.length > 0 || (parseFloat(border.borderTopWidth) > 0 && parseFloat(border.borderRadius) >= r.width / 3);
+            if (!drawsRing) continue;
+            const parents = [ring.parentElement, ring.parentElement?.parentElement].filter(el => el && el !== historyPane && el !== scope);
+            const hasAnimation = animated(ring) || parents.some(animated) ||
+              parts.some(el => el.localName?.toLowerCase().startsWith('animate') || animated(el));
+            if (hasAnimation) return 'animated-ring';
+          }
+          return 'none';
+        };
+        const restoreAtOlderEdge = loader => atOlderEdge() || (!!scroller && loader !== 'none' && scroller.scrollTop <= olderEdge() + 24);
+        const normalizeName = value => value.normalize('NFKC').trim().replace(/\\s+/g, ' ');
+        const expectedName = START_CARD_NAME ? normalizeName(START_CARD_NAME) : '';
+        const atStartCard = () => {
+          if (!expectedName || (scroller ? !atOlderEdge() : log.getAttribute('role') !== 'log')) return false;
+          // The start card appears inside the timeline, above the first message. The name
+          // and avatar in the fixed header and the info pane are visible during loading too.
+          const box = historyPane.getBoundingClientRect();
+          const center = box.left + box.width / 2;
+          let before = box.bottom;
+          for (const row of historyPane.querySelectorAll('[data-message-id]')) {
+            const r = row.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && r.bottom > box.top) before = Math.min(before, r.top);
+          }
+          const centeredAboveMessages = r => r.width > 0 && r.height > 0 && r.top >= box.top - 2 &&
+            r.bottom <= before + 2 && Math.abs(r.left + r.width / 2 - center) <= 32;
+          const eligible = el => {
+            if (el.closest('[data-message-id], [role="toolbar"], [role="banner"], [role="complementary"]')) return false;
+            for (let ancestor = el; ancestor && ancestor !== historyPane; ancestor = ancestor.parentElement) {
+              if (/^(fixed|sticky)$/.test(getComputedStyle(ancestor).position)) return false;
+            }
+            return centeredAboveMessages(el.getBoundingClientRect());
+          };
+          const names = Array.from(historyPane.querySelectorAll('[dir="auto"], [role="heading"], h1, h2, h3, h4, h5, h6'))
+            .filter(el => normalizeName(el.innerText || el.textContent || '') === expectedName && eligible(el));
+          if (!names.length) return false;
+          return Array.from(historyPane.querySelectorAll('img, svg[role="img"], svg:has(image), [role="img"]')).some(avatar => {
+            if (!eligible(avatar)) return false;
+            const r = avatar.getBoundingClientRect();
+            return r.width >= 48 && r.width <= 112 && Math.abs(r.width - r.height) <= 6 && names.some(name => {
+              const gap = name.getBoundingClientRect().top - r.bottom;
+              if (gap < -2 || gap > 48) return false;
+              for (let card = avatar.parentElement; card && card !== historyPane; card = card.parentElement) {
+                if (card.contains(name)) return !card.querySelector('[data-message-id]');
+              }
+              return false;
+            });
+          });
+        };
+        let retryPulsed = false;
+        if (AUTO && STEP_OLDER) {
+          const loader = INSPECT_TIMELINE ? restoreLoader() : 'none';
+          const atEdge = INSPECT_TIMELINE ? restoreAtOlderEdge(loader) : atOlderEdge();
+          const sameOldest = RETRY_QUIET_AT === null || Math.min(...timelineElements(log).filter(inView)
+            .map(row => tsOf(row.getAttribute('data-message-id')))) === RETRY_QUIET_AT;
+          if (scroller && !atOlderEdge() && !(INSPECT_TIMELINE && RETRY_LOADER)) {
+            scroller.scrollTop = Math.max(olderEdge(), scroller.scrollTop - Math.max(1, scroller.clientHeight * 0.75));
+            await sleep(300);
+          } else if (!INSPECT_TIMELINE || (RETRY_LOADER && atEdge && sameOldest && (loader !== 'none' || RETRY_QUIET_AT !== null))) {
+            // Move beyond the lazy loader's trigger area, then return to the oldest edge.
+            // Leave a request already in flight undisturbed.
+            if (scroller && scrollExtent() > 8 && !atStartCard() && (RETRY_LOADER || !historyLoading())) {
+              scroller.scrollTop = Math.min(newerEdge(), olderEdge() + Math.max(96, scroller.clientHeight * 0.65));
+              const pulsePosition = scroller.scrollTop;
+              await sleep(250);
+              if (stopped()) return STOPPED;
+              // Safari may move the anchor when the next page arrives. In that case leave
+              // its position alone and let the caller save the newly visible rows.
+              if (!INSPECT_TIMELINE || Math.abs(scroller.scrollTop - pulsePosition) <= 2) {
+                scroller.scrollTop = olderEdge();
+                retryPulsed = true;
+              }
+            }
+            await sleep(1200);
+          }
+          if (stopped()) return STOPPED;
+        }
         // Pictures are read as soon as they're seen: blob: URLs can be revoked once a message
         // scrolls out of the (virtualized) list.
         const toBase64 = async src => {
@@ -892,9 +1780,15 @@ final class WebHistoryImporter {
           for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
           return { data: btoa(bin), size: bytes.length };
         };
+        let snapshotBytes = 0;
         const encode = async img => {
           try {
+            if (SNAPSHOT && !img.src.startsWith('data:') && !img.src.startsWith('blob:')) return null;
             const { data, size } = await toBase64(img.src);
+            if (SNAPSHOT) {
+              if (snapshotBytes + size > 16 * 1024 * 1024) return null;
+              snapshotBytes += size;
+            }
             const mimeType = img.src.startsWith('data:') ? img.src.slice(5, img.src.indexOf(';')) : 'image/jpeg';
             let { width, height } = img;
             // Facebook's pictures (link cards) aren't loaded in the page (WebSyncController's
@@ -957,10 +1851,38 @@ final class WebHistoryImporter {
         // offline (the live connection doesn't deliver those later).
         const reacted = new Map();
         let oldestTs = Infinity;
+        let viewport = null;
+        let observedDOMIDs = null;
+        let restoreCounts = null;
         const richness = m => m.text.length + 1000 * (m.images.length + m.links.length) + 10 * m.reactions.length;
         const collect = () => {
           const logRect = log.getBoundingClientRect();
-          for (const el of log.querySelectorAll('[data-message-id^="\(userID)@"]')) {
+          let rows = messageElements(log);
+          if (SNAPSHOT) {
+            rows = rows.filter(inView);
+            const pending = rows.filter(el => !alreadySaved.has(el.getAttribute('data-message-id')));
+            if (AUTO || INSPECT_TIMELINE) {
+              const timeline = INSPECT_TIMELINE ? timelineElements(log).filter(inView) : rows;
+              const times = timeline.map(el => tsOf(el.getAttribute('data-message-id')));
+              const loader = INSPECT_TIMELINE ? restoreLoader() : 'none';
+              if (INSPECT_TIMELINE) {
+                restoreCounts = { domRows: log.querySelectorAll('[data-message-id]').length,
+                                  visibleRows: timeline.length, matchingRows: rows.length, loader };
+              }
+              if (INSPECT_TIMELINE && !'\(userID)') {
+                const ids = timelineElements(log).map(el => el.getAttribute('data-message-id'))
+                  .filter(id => /^[0-9]+@msgr[.][0-9]+$/.test(id));
+                observedDOMIDs = Array.from(new Set(ids)).slice(0, 24);
+              }
+              viewport = { position: Math.round(scroller?.scrollTop ?? 0), extent: Math.round(scrollExtent()),
+                           oldest: times.length ? Math.min(...times) : 0, newest: times.length ? Math.max(...times) : 0,
+                           matched: timeline.length, remaining: pending.length, atEdge: INSPECT_TIMELINE ? restoreAtOlderEdge(loader) : !scroller || atOlderEdge(),
+                           loading: INSPECT_TIMELINE ? loader !== 'none' : historyLoading(), startCard: atStartCard() };
+            }
+            // The unbound restore window can inspect and recover scrolling without reading payloads.
+            rows = INSPECT_TIMELINE && !'\(userID)' ? [] : pending.slice(0, BATCH);
+          }
+          for (const el of rows) {
             const domID = el.getAttribute('data-message-id');
             const ts = tsOf(domID);
             if (ts > 0) oldestTs = Math.min(oldestTs, ts);
@@ -1023,42 +1945,77 @@ final class WebHistoryImporter {
         };
         // Older than the imported stretch.
         const older = () => { let n = 0; for (const m of seen.values()) if (m.ts < COV_FROM) n++; return n; };
-        const enough = () => MODE === 'earlier' ? older() >= BATCH : seen.size >= BATCH;
+        const enough = () => MODE === 'earlier' && COV_TO >= 0 ? older() >= BATCH : seen.size >= BATCH;
         // Scrolled back into the imported stretch: everything newer has been seen.
         const overlap = () => MODE === 'latest' && COV_TO >= 0 && oldestTs <= COV_TO;
         const report = () => progress({ phase: 'back', fresh: seen.size, older: older(), skipped: skipped.size });
+        const rowsSeen = () => seen.size + skipped.size;
+        if (AUTO && (!INSPECT_TIMELINE || '\(userID)')) {
+          // Give newly revealed encrypted photos time to acquire their local blob URLs.
+          const loadingPictures = () => messageElements(log).some(row => inView(row)
+            && !alreadySaved.has(row.getAttribute('data-message-id'))
+            && Array.from(row.querySelectorAll('img')).some(i => isPicture(i) && (!i.complete || !i.naturalWidth)));
+          for (let waited = 0; waited < 900 && loadingPictures(); waited += 150) {
+            await sleep(150);
+            if (stopped()) return STOPPED;
+          }
+        }
         collect();
+        const initialRows = rowsSeen();
         report();
         // Older messages can take a moment to load (longer while the web app is still restoring);
         // scrolling back again before they came makes the page stop loading them. So it waits
         // for them (up to 2 s), and goes on as soon as they're there.
         const waitForMore = async (count, ms) => {
           for (let waited = 0; waited < ms; waited += 150) {
+            if (stopped()) return false;
             await sleep(150);
             collect();
-            if (seen.size + skipped.size > count) return true;
+            if (rowsSeen() > count) return true;
           }
           return false;
         };
         let stable = 0;
-        let reachedStart = !scroller;
-        for (let i = 0; i < 3000 && scroller && !enough() && !overlap(); i++) {
+        let reachedStart = false, moved = false, steps = 0;
+        for (let i = 0; !SNAPSHOT && i < 3000 && scroller && !enough() && !overlap(); i++) {
           if (stopped()) return STOPPED;
-          const before = seen.size + skipped.size;
-          scroller.scrollTop = 0;
-          const more = await waitForMore(before, 2000);
-          // Rendering the new ones can take a moment more.
-          if (more) { await sleep(150); collect(); }
+          const before = rowsSeen(), top = scroller.scrollTop, height = scroller.scrollHeight;
+          const step = Math.max(1, Math.floor(scroller.clientHeight * 0.75));
+          scroller.scrollTop = Math.max(olderEdge(), top - step);
+          steps++;
+          await sleep(150);
+          if (stopped()) return STOPPED;
+          collect();
+          const advanced = scroller.scrollTop < top - 1;
+          moved ||= advanced;
+          if (atOlderEdge() && rowsSeen() === before) {
+            await waitForMore(before, 2000);
+          }
+          if (stopped()) return STOPPED;
           report();
-          stable = more ? 0 : stable + 1;
-          if (stable >= 3) { reachedStart = true; break; }
+          // A viewport that moves or grows may still be loading. A stalled read over the
+          // cache alone does not establish that the web page reached the chat's beginning.
+          stable = advanced || scroller.scrollHeight !== height || rowsSeen() > before ? 0 : stable + 1;
+          if (stable >= 3) {
+            const readEarlier = COV_TO >= 0 ? older() > 0 : rowsSeen() > initialRows;
+            reachedStart = atOlderEdge() && readEarlier;
+            break;
+          }
         }
+        const backAtEdge = atOlderEdge();
+        const backExtent = Math.round(scrollExtent());
         // The first message on screen, to stop the second pass once it's in the imported stretch.
         const firstVisibleTs = () => {
-          const top = scroller.getBoundingClientRect().top;
-          for (const el of log.querySelectorAll('[data-message-id^="\(userID)@"]'))
-            if (el.getBoundingClientRect().bottom > top) return tsOf(el.getAttribute('data-message-id'));
-          return Infinity;
+          const view = scroller.getBoundingClientRect();
+          let first = Infinity, firstY = Infinity;
+          for (const el of messageElements(log)) {
+            const r = el.getBoundingClientRect();
+            if (r.bottom > view.top && r.top < view.bottom && r.top < firstY) {
+              first = tsOf(el.getAttribute('data-message-id'));
+              firstY = r.top;
+            }
+          }
+          return first;
         };
         // Pictures on screen still loading (they decrypt after the message appears).
         const picturesLoading = () => {
@@ -1075,15 +2032,17 @@ final class WebHistoryImporter {
           collect();
         };
         // Second pass, forward through what was read, so every message gets time to render fully.
-        if (scroller) {
-          scroller.scrollTop = 0;
-          await settle(1000);
-          for (let i = 0; i < 400 && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 5; i++) {
+        if (!SNAPSHOT && scroller) {
+          const lastBackOffset = scroller.scrollTop;
+          for (let i = 0; i < 400 && scroller.scrollTop < newerEdge() - 2; i++) {
             if (stopped()) return STOPPED;
             if (MODE === 'earlier' && COV_TO >= 0 && covered(firstVisibleTs())) break;
-            scroller.scrollTop += scroller.clientHeight * 0.7;
+            const previous = scroller.scrollTop;
+            scroller.scrollTop = Math.min(newerEdge(), previous + Math.max(1, scroller.clientHeight * 0.7));
             await settle(700);
-            progress({ phase: 'forward', fresh: seen.size, fraction: (scroller.scrollTop + scroller.clientHeight) / scroller.scrollHeight });
+            if (scroller.scrollTop <= previous + 1) break;
+            progress({ phase: 'forward', fresh: seen.size,
+                       fraction: (scroller.scrollTop - lastBackOffset) / Math.max(1, newerEdge() - lastBackOffset) });
           }
           await settle(1000);
         }
@@ -1093,9 +2052,17 @@ final class WebHistoryImporter {
           progress({ phase: 'pictures', done: messages.length + 1, total: seen.size });
           const images = (await m.imagesReady).filter(Boolean);
           const links = await m.linksReady;
+          if (stopped()) return STOPPED;
           messages.push({ domID: m.domID, fromMe: m.fromMe, text: m.text, images, links, reactions: m.reactions });
         }
-        return JSON.stringify({ messages, reachedStart, overlap: overlap(), reacted: Array.from(reacted.values()) });
+        const paging = { layout: !scroller ? 'none' : reverse ? 'reverse' : 'normal', initialRows,
+                         coveredRows: skipped.size, olderRows: older(), steps, moved,
+                         atEdge: backAtEdge, extent: backExtent };
+        const restoreDiagnostics = restoreCounts
+          ? restoreProbe(restoreCounts, messages.filter(message => message.text || message.images.length || message.links.length).length)
+          : undefined;
+        return JSON.stringify({ messages, reachedStart, overlap: overlap(), touchedCoverage: skipped.size > 0, paging, viewport, observedDOMIDs, restoreDiagnostics, retryPulsed,
+                                reacted: Array.from(reacted.values()) });
         """
     }
 }

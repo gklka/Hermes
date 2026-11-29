@@ -43,7 +43,7 @@ enum ConversationFilter: Int, CaseIterable {
 }
 
 final class ConversationListViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuDelegate {
-    var onSelect: ((String?) -> Void)?
+    var onSelect: ((String?, Bool) -> Void)?
     var onFilterChanged: (() -> Void)?
 
     private static let filterKey = "ConversationFilter"
@@ -119,12 +119,13 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     /// The first chat is opened once, when the list first loads after launch (after a new
     /// login: once Messenger's chat lists were read).
     private var didAutoSelect = false
+    private var isReloading = false
     private var cancellables: Set<AnyCancellable> = []
     private var isLoadingMore = false
 
     /// The search field, shown above the sidebar's list (which scrolls under it, like Messages),
     /// with the Requests header under it while the list shows message requests.
-    lazy var searchAccessory: NSSplitViewItemAccessoryViewController = {
+    lazy var searchAccessory: SplitAccessory = {
         searchField.placeholderString = "Search"
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
@@ -146,13 +147,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             requestsHeader.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
         updateRequestsHeader()
-        let accessory = NSSplitViewItemAccessoryViewController()
-        accessory.view = container
-        accessory.automaticallyAppliesContentInsets = false
-        if #available(macOS 26.1, *) {
-            accessory.preferredScrollEdgeEffectStyle = .soft
-        }
-        return accessory
+        return SplitAccessory(container)
     }()
 
     override func loadView() {
@@ -169,6 +164,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
         tableView.delegate = self
         tableView.allowsEmptySelection = true
         tableView.target = self
+        tableView.action = #selector(clicked(_:))
         tableView.doubleAction = #selector(doubleClicked(_:))
         let menu = NSMenu()
         menu.delegate = self
@@ -210,6 +206,9 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
         NotificationCenter.default.addObserver(
+            self, selector: #selector(loadWebChatsOnScroll), name: NSScrollView.didLiveScrollNotification, object: scrollView
+        )
+        NotificationCenter.default.addObserver(
             self, selector: #selector(listedChatsChanged), name: WebChatImporter.listedChatsDidChange, object: nil
         )
         // So the chats' menus know who has a contact card (only if access was given before).
@@ -246,7 +245,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     func select(threadID: String) {
         searchField.stringValue = ""
         selectedID = threadID
-        onSelect?(threadID)
+        onSelect?(threadID, true)
         if let conversation = store.conversation(threadID) {
             if let list = conversation.requestList {
                 requestTab = list
@@ -262,6 +261,8 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     }
 
     private func reload() {
+        isReloading = true
+        defer { isReloading = false }
         let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         var conversations = filter == .requests ? store.requests : store.conversations
         // As many chats as Messenger web's list has loaded (scrolling to the bottom loads more),
@@ -295,10 +296,6 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             let visible = tableView.rows(in: tableView.visibleRect)
             tableView.reloadData(forRowIndexes: IndexSet(integersIn: Range(visible) ?? 0..<0), columnIndexes: IndexSet(integer: 0))
         }
-        // A list too short to scroll can't reach its bottom: load more right away, as the web does.
-        if query.isEmpty, filter == .all, listed > 0, tableView.bounds.height <= scrollView.contentView.bounds.height {
-            WebChatImporter.shared.loadMore()
-        }
         if query.isEmpty, filter == .requests, tableView.bounds.height <= scrollView.contentView.bounds.height {
             loadMoreRequests()
         }
@@ -306,7 +303,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             didAutoSelect = true
             if selectedID == nil {
                 selectedID = first.id
-                onSelect?(first.id)
+                onSelect?(first.id, false)
             }
         }
         if let selectedID, let index = rows.firstIndex(where: { $0.id == selectedID }) {
@@ -381,13 +378,17 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
         }
         guard rows.count > 10 else { return }
         isLoadingMore = true
-        // The web chat list's next page: it shows more chats here too.
-        WebChatImporter.shared.loadMore()
         Task {
             await store.loadMoreConversations()
             try? await Task.sleep(for: .seconds(2))
             isLoadingMore = false
         }
+    }
+
+    @objc private func loadWebChatsOnScroll() {
+        guard filter == .all, searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty,
+              scrollView.contentView.bounds.maxY > tableView.bounds.height - 400 else { return }
+        WebChatImporter.shared.loadMore()
     }
 
     // MARK: - Context menu
@@ -453,6 +454,11 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     @objc private func doubleClicked(_ sender: Any?) {
         guard let index = chatIndex(ofRow: tableView.clickedRow) else { return }
         ChatWindowController.show(threadID: rows[index].id)
+    }
+
+    @objc private func clicked(_ sender: Any?) {
+        guard let index = chatIndex(ofRow: tableView.clickedRow), rows[index].id == selectedID else { return }
+        onSelect?(rows[index].id, true)
     }
 
     @objc private func toggleUnread(_ sender: NSMenuItem) {
@@ -613,10 +619,11 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isReloading else { return }
         let id = chatIndex(ofRow: tableView.selectedRow).map { rows[$0].id }
         guard id != selectedID else { return }
         selectedID = id
-        onSelect?(id)
+        onSelect?(id, true)
     }
 }
 

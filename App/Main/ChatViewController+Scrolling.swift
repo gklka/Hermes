@@ -70,9 +70,21 @@ extension ChatViewController {
 
     /// Gradient themes span the visible chat, so visible bubbles are realigned as it scrolls.
     func alignGradients() {
-        guard let threadID, (store.conversation(threadID)?.bubbleColors?.count ?? 0) > 1 else { return }
+        guard (lastConversation?.bubbleColors?.count ?? 0) > 1 else { return }
         for (_, cell) in visibleCells(MessageCellView.self) {
             cell.alignGradient(to: scrollView.contentView)
+        }
+    }
+
+    @objc func didLiveScroll() {
+        guard let threadID, searchResults == nil, scrollView.contentView.bounds.minY < 200 else { return }
+        requestOlderHistoryFromScroll(threadID: threadID)
+    }
+
+    private func requestOlderHistoryFromScroll(threadID: String) {
+        requestWebHistory(threadID: threadID)
+        if lastConversation?.isRequest != true {
+            WebHistoryImporter.shared.loadEarlier(threadID: threadID, followingUserScroll: true)
         }
     }
 
@@ -80,30 +92,40 @@ extension ChatViewController {
     @objc func scrolled() {
         updateFollowsBottom()
         alignGradients()
-        guard let threadID, !isLoadingOlder, searchResults == nil, scrollView.contentView.bounds.minY < 200, !rows.isEmpty else { return }
-        isLoadingOlder = true
-        let count = store.messages(in: threadID).count
+        guard let threadID, openingThread == nil, !isLoadingOlder, searchResults == nil,
+              scrollView.contentView.bounds.minY < 200, !rows.isEmpty else { return }
         // An encrypted chat goes back through the web app's history first (the server only has
         // its unencrypted past, older than all of it).
         let importer = WebHistoryImporter.shared
-        if store.conversation(threadID)?.isEncrypted == true, importer.hasEarlier(threadID) {
+        let shouldLoadLocal = !store.reachedHistoryStart(threadID)
+        isLoadingOlder = shouldLoadLocal
+        if requestsWebHistory, lastConversation?.isEncrypted == true, importer.hasEarlier(threadID) {
             importer.loadEarlier(threadID: threadID)
         }
+        guard shouldLoadLocal else { return }
+        let count = store.messages(in: threadID).count
         Task {
             let started = await store.loadOlderMessages(threadID)
-            if !started, store.reachedHistoryStart(threadID) {
+            if self.threadID == threadID, requestsWebHistory, !started, store.reachedHistoryStart(threadID) {
                 // An encrypted chat's older messages may be on the web app only.
                 WebHistoryImporter.shared.loadEarlier(threadID: threadID)
             }
-            // Give server backfill a moment before asking again.
-            try? await Task.sleep(for: .seconds(started ? 1 : 3))
+            // A stored page is already available. Give server backfill a moment to arrive
+            // before asking again only when the request hasn't added any messages yet.
+            if !started || store.messages(in: threadID).count <= count {
+                try? await Task.sleep(for: .seconds(started ? 1 : 3))
+            }
             isLoadingOlder = false
             guard self.threadID == threadID else { return }
             olderLoadsWithoutNews = store.messages(in: threadID).count > count ? 0 : olderLoadsWithoutNews + 1
             // Still at the top (the spinner showing): go on without a scroll, until it's clear
             // nothing more comes (the next ask learns there's no more and the spinner goes).
             if started, olderLoadsWithoutNews < 3 {
-                scrolled()
+                // Apply the new rows and their scroll anchor before deciding if we're still at the top.
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.threadID == threadID else { return }
+                    self?.scrolled()
+                }
             }
         }
     }
@@ -196,6 +218,9 @@ extension ChatViewController {
         case .end: origin.y = tableView.frame.height - clip.bounds.height + insets.bottom
         }
         let target = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin
+        if (key == .pageUp || key == .home), target.y < 200, searchResults == nil, let threadID {
+            requestOlderHistoryFromScroll(threadID: threadID)
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.2
             clip.animator().setBoundsOrigin(target)

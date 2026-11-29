@@ -34,9 +34,11 @@ final class SpotlightIndex {
         CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [Self.domain]) { error in
             if let error { CoreBridge.shared.log("Spotlight: couldn't clear the index: \(error.localizedDescription)") }
         }
+        #if HERMES_MACOS27_SDK
         if #available(macOS 27.0, *) {
             Task { try? await CSSearchableIndex.default().deleteAppEntities(ofType: MessageEntity.self) }
         }
+        #endif
     }
 
     private func scheduleUpdate() {
@@ -70,6 +72,7 @@ final class SpotlightIndex {
             if !removed.isEmpty {
                 try await index.deleteSearchableItems(withIdentifiers: removed)
             }
+            #if HERMES_MACOS27_SDK
             if #available(macOS 27.0, *) {
                 if !didClearOldEntities {
                     didClearOldEntities = true
@@ -77,11 +80,16 @@ final class SpotlightIndex {
                 }
                 try await indexMessages()
             }
+            #endif
         } catch {
             CoreBridge.shared.log("Spotlight: indexing failed: \(error.localizedDescription)")
         }
     }
 
+    /// Per chat, the newest message time already indexed (macOS 27 message entities).
+    private var indexedUpTo: [String: Int64] = [:]
+
+    #if HERMES_MACOS27_SDK
     /// People and chats were once indexed as App Intents entities for Siri. Spotlight's results
     /// view crashed showing them (macOS 27.1), and Siri's lookup of them timed out anyway.
     private var didClearOldEntities = false
@@ -94,9 +102,6 @@ final class SpotlightIndex {
         // Rebuilt each launch, so unsent and deleted messages don't linger.
         try await index.deleteAppEntities(ofType: MessageEntity.self)
     }
-
-    /// Per chat, the newest message time already indexed.
-    private var indexedUpTo: [String: Int64] = [:]
 
     /// Messages as App Intents entities (MessageEntity), like Messages does: the stored ones,
     /// then new ones as chats update.
@@ -121,6 +126,7 @@ final class SpotlightIndex {
             try await index.indexAppEntities(entities)
         }
     }
+    #endif
 
     private static func item(for conversation: Conversation, picture: NSImage?) -> CSSearchableItem {
         let attributes = CSSearchableItemAttributeSet(contentType: .content)

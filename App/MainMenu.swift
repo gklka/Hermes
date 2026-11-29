@@ -25,6 +25,7 @@ enum MainMenu {
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(withTitle: "New Chat…", action: #selector(MainWindowController.newChat(_:)), keyEquivalent: "n")
         fileMenu.addItem(withTitle: "Open Chat…", action: #selector(MainWindowController.newMessage(_:)), keyEquivalent: "o")
+        fileMenu.addItem(withTitle: "Refresh Encrypted Chat List", action: #selector(AppDelegate.refreshEncryptedChatList(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Restore Encrypted Chats…", action: #selector(AppDelegate.showWebSync(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Add Account…", action: #selector(AppDelegate.addAccount(_:)), keyEquivalent: "")

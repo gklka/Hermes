@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
@@ -83,49 +83,76 @@ func (c *Core) replyPreview(replyTo string) *apiReply {
 	return reply
 }
 
-// sendText sends a text message; mentions are the people tagged in it (not in encrypted chats).
+// sendText sends a text message and attaches supported mention metadata.
 func (c *Core) sendText(ctx context.Context, threadID, text, replyTo string, mentions []apiMention) error {
 	t, err := c.thread(threadID)
 	if err != nil {
 		return err
 	}
-	if t.Type.IsWhatsApp() {
-		mentions = nil
-	}
 	out := newOutgoing()
 	reply := c.replyPreview(replyTo)
-	c.emitEcho(threadID, out, text, mentions, reply, nil)
 
 	if t.Type.IsWhatsApp() {
+		message, mentions := encryptedMessageText(text, mentions, t.supportsEveryoneMention())
+		c.emitEcho(threadID, out, text, mentions, reply, nil)
 		content := &waConsumerApplication.ConsumerApplication_Content{
 			Content: &waConsumerApplication.ConsumerApplication_Content_MessageText{
-				MessageText: &waCommon.MessageText{Text: proto.String(text)},
+				MessageText: message,
 			},
 		}
-		row := &messageRow{Text: text, ReplyTo: reply}
+		row := &messageRow{Text: text, ReplyTo: reply, Mentions: mentions}
 		return c.sendE2EE(ctx, t, out, content, c.quotedMetadata(replyTo), row)
 	}
 
 	task := c.newSendTask(t, out, table.TEXT)
 	task.Text = text
-	if len(mentions) > 0 {
-		tags := make(socket.Mentions, 0, len(mentions))
-		for _, m := range mentions {
-			userID, err := strconv.ParseInt(m.UserID, 10, 64)
-			if err != nil {
-				continue
-			}
-			tags = append(tags, socket.Mention{ID: userID, Offset: m.Offset, Length: m.Length, Type: socket.MentionTypePerson})
-		}
-		if len(tags) > 0 {
-			task.MentionData = tags.ToData()
-		}
-	}
+	mentions, task.MentionData = facebookSendMentions(text, mentions, t, task.ThreadId)
+	c.emitEcho(threadID, out, text, mentions, reply, nil)
 	if reply != nil {
 		replySender, _ := strconv.ParseInt(reply.SenderID, 10, 64)
 		task.ReplyMetaData = &socket.ReplyMetaData{ReplyMessageId: replyTo, ReplySourceType: 1, ReplyType: 0, ReplySender: replySender}
 	}
 	return c.sendFBTask(ctx, t.ID, out, task)
+}
+
+// facebookSendMentions prepares LightSpeed tags and the same metadata for the local echo.
+func facebookSendMentions(text string, mentions []apiMention, thread *threadRow, threadKey int64) ([]apiMention, *socket.MentionData) {
+	supportsEveryone := thread.Type == table.GROUP_THREAD && thread.supportsEveryoneMention() && threadKey > 0
+	var valid []apiMention
+	var tags socket.Mentions
+	var textUTF16 []uint16
+	for _, m := range mentions {
+		tag := socket.Mention{Offset: m.Offset, Length: m.Length}
+		if m.UserID == "" {
+			// A thread-wide mention targets the destination chat's Facebook thread ID.
+			if !supportsEveryone {
+				continue
+			}
+			if textUTF16 == nil {
+				textUTF16 = utf16.Encode([]rune(text))
+			}
+			if !isEveryoneMention(m, textUTF16) {
+				continue
+			}
+			tag.ID, tag.Type = threadKey, socket.MentionTypeThread
+		} else {
+			userID, err := strconv.ParseInt(m.UserID, 10, 64)
+			if err != nil {
+				continue
+			}
+			tag.ID, tag.Type = userID, socket.MentionTypePerson
+		}
+		valid = append(valid, m)
+		tags = append(tags, tag)
+	}
+	return valid, tags.ToData()
+}
+
+func isEveryoneMention(mention apiMention, text []uint16) bool {
+	const everyone = "@everyone"
+	offset, length := mention.Offset, mention.Length
+	return mention.UserID == "" && length == len(everyone) && offset >= 0 && offset <= len(text)-length &&
+		strings.EqualFold(string(utf16.Decode(text[offset:offset+length])), everyone)
 }
 
 // MARK: Over the Facebook connection

@@ -1,6 +1,9 @@
 package main
 
-import "strconv"
+import (
+	"slices"
+	"strconv"
+)
 
 // MARK: - Sending changes to the app
 
@@ -33,14 +36,17 @@ func (c *Core) flush(cs *changeSet) {
 			}
 		}
 	}
-	for id, pendingID := range cs.messages {
-		m := c.store.GetMessage(id)
-		if m == nil {
-			continue
+	ids := make([]string, 0, len(cs.messages))
+	for id := range cs.messages {
+		ids = append(ids, id)
+	}
+	// History can arrive hundreds of messages at a time. Share the metadata lookups within
+	// each batch while still delivering individual message events to the app.
+	for batch := range slices.Chunk(ids, 128) {
+		for _, api := range c.store.APIMessages(c.store.messagesByID(batch), self) {
+			api.PendingID = cs.messages[api.ID]
+			emitEvent("message", api)
 		}
-		api := c.store.APIMessages([]*messageRow{m}, self)[0]
-		api.PendingID = pendingID
-		emitEvent("message", api)
 	}
 }
 

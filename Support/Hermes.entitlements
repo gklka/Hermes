@@ -16,8 +16,11 @@
 	<key>com.apple.security.personal-information.addressbook</key>
 	<true/>
 	<!-- Notifications with the sender's picture, badged with the app icon (Notifier). Needs a
-	     provisioning profile, so a paid team; with a free one, remove it. -->
+	     provisioning profile, so a paid team. -->
 	<key>com.apple.developer.usernotifications.communication</key>
+	<true/>
+	<!-- Import from Safari reads only the explicitly selected Messenger conversation. -->
+	<key>com.apple.security.automation.apple-events</key>
 	<true/>
 </dict>
 </plist>

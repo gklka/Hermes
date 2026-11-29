@@ -80,6 +80,8 @@ final class ChatStore {
 
     func messages(in threadID: String) -> [ChatMessage] { messagesByThread[threadID] ?? [] }
 
+    func hasLoadedMessages(in threadID: String) -> Bool { messagesByThread[threadID] != nil }
+
     func participantName(_ userID: String, in threadID: String) -> String {
         if userID == account?.id { return "You" }
         guard let participant = conversationsByID[threadID]?.participants.first(where: { $0.id == userID }) else { return "Unknown" }
@@ -758,6 +760,10 @@ final class ChatStore {
             guard let message = core.decodeEvent(ChatMessage.self, from: payload) else { return }
             upsert(message)
             messageEvents.send(message)
+
+        case "incomingCall":
+            guard let account, let event = core.decodeEvent(IncomingCallEvent.self, from: payload) else { return }
+            if !event.isRinging || event.callerID != account.id { CallManager.shared.handle(event) }
 
         case "reaction":
             guard let event = core.decodeEvent(ReactionEvent.self, from: payload) else { return }

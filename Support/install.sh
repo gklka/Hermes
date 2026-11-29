@@ -16,21 +16,48 @@ if [ -n "$UNIVERSAL" ]; then
 else
 	DESTINATION="platform=macOS,arch=$(uname -m)"
 fi
-# A failed build stops here: otherwise the last build's app (maybe much older) is installed.
-# (Piping xcodebuild into grep would hide its exit status.)
-BUILD_LOG=$(mktemp)
+mkdir -p build
+# Signing: by default Xcode's automatic signing with your team. ADHOC=1 signs ad hoc ("Sign to
+# Run Locally"): no Apple account or provisioning profile, for running only on this Mac. The
+# communication-notification entitlement requires a profile, so only the ad-hoc copy omits it.
+if [ -n "$ADHOC" ]; then
+    ADHOC_ENTITLEMENTS="$PWD/build/Hermes-adhoc.entitlements"
+    cp Support/Hermes.entitlements "$ADHOC_ENTITLEMENTS"
+    plutil -remove 'com\.apple\.developer\.usernotifications\.communication' "$ADHOC_ENTITLEMENTS"
+    set -- CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+        "HERMES_CODE_SIGN_ENTITLEMENTS=$ADHOC_ENTITLEMENTS"
+else
+    set -- -allowProvisioningUpdates
+fi
+# Check xcodebuild's status directly so a failed build cannot install an old app.
 if xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Release \
     -destination "$DESTINATION" \
-    -derivedDataPath build/DerivedData -allowProvisioningUpdates build >"$BUILD_LOG" 2>&1; then
-    BUILD_OK=1
+    -derivedDataPath build/DerivedData "$@" build > build/xcodebuild.log 2>&1; then
+    grep -E "\*\* BUILD" build/xcodebuild.log || true
 else
-    BUILD_OK=0
+    STATUS=$?
+    echo "Build failed (exit $STATUS). Last lines of build/xcodebuild.log:"
+    tail -40 build/xcodebuild.log
+    exit "$STATUS"
 fi
-grep -E "error: |\*\* BUILD" "$BUILD_LOG" || true
-rm -f "$BUILD_LOG"
-[ "$BUILD_OK" = 1 ] || { echo "Build failed: nothing installed." >&2; exit 1; }
 BUILT=build/DerivedData/Build/Products/Release/Hermes.app
 codesign --verify --strict "$BUILT"
+
+INSTALL_SOURCE=$BUILT
+# Ad hoc signatures have no Team ID, so library validation rejects the embedded Sparkle framework.
+# Apply the exception to the local install copy, keeping Xcode's build and archive signatures intact.
+if codesign -dv "$BUILT" 2>&1 | grep -qx 'Signature=adhoc'; then
+    STAGING=$(mktemp -d "${TMPDIR:-/tmp}/hermes-install.XXXXXXXX")
+    trap 'rm -rf "$STAGING"' EXIT
+    INSTALL_SOURCE="$STAGING/Hermes.app"
+    ENTITLEMENTS="$STAGING/Hermes.entitlements"
+    ditto "$BUILT" "$INSTALL_SOURCE"
+    codesign -d --entitlements - --xml "$INSTALL_SOURCE" > "$ENTITLEMENTS"
+    plutil -replace 'com\.apple\.security\.cs\.disable-library-validation' -bool YES "$ENTITLEMENTS"
+    codesign --force --sign - --preserve-metadata=identifier,flags,runtime \
+        --entitlements "$ENTITLEMENTS" --generate-entitlement-der "$INSTALL_SOURCE"
+    codesign --verify --deep --strict "$INSTALL_SOURCE"
+fi
 
 pkill -x Hermes && sleep 1 || true
 # The app used to be called MessengerMac: that copy goes (Hermes takes over its data at launch).
@@ -40,14 +67,17 @@ if [ -d /Applications/MessengerMac.app ]; then
     rm -rf /Applications/MessengerMac.app
 fi
 rm -rf /Applications/Hermes.app
-ditto "$BUILT" /Applications/Hermes.app
+ditto "$INSTALL_SOURCE" /Applications/Hermes.app
 for copy in build/DerivedData/Build/Products/*/Hermes.app; do
     "$LSREGISTER" -u "$copy" 2>/dev/null || true
 done
 "$LSREGISTER" -f /Applications/Hermes.app
 # QUIET=1 relaunches in the background without stealing focus (for development, so a relaunch
 # doesn't interrupt what you're doing on the machine).
-if [ -n "$QUIET" ]; then
+# CACHE_ENCRYPTED_HISTORY=1 also starts the cache on this launch.
+if [ -n "$CACHE_ENCRYPTED_HISTORY" ]; then
+    open -g /Applications/Hermes.app --args -QuietLaunch YES -CacheEncryptedHistoryOnLaunch YES
+elif [ -n "$QUIET" ]; then
     open -g /Applications/Hermes.app --args -QuietLaunch YES
 else
     open /Applications/Hermes.app

@@ -8,12 +8,14 @@ final class IncomingCallPanel: NSPanel {
         let index: Int
         /// In the account's language.
         let label: String
-        /// "decline", "accept" or "" (unknown).
+        /// "decline", "accept", "open" or "" (unknown).
         let tone: String
     }
 
     private let buttons: [Button]
     private let onButton: (Button) -> Void
+    private var ringSound: NSSound?
+    private var ringTimer: Timer?
 
     init(name: String, detail: String, conversation: Conversation?, imageURL: String?,
          buttons: [Button], onButton: @escaping (Button) -> Void) {
@@ -34,7 +36,7 @@ final class IncomingCallPanel: NSPanel {
 
         let root = NSView()
         let shadow = PanelShadow()
-        let glass = NSGlassEffectView()
+        let glass = GlassBackgroundView(fallbackBlending: .behindWindow)
         glass.cornerRadius = Self.cornerRadius
         let background = NSView()
         glass.contentView = background
@@ -103,7 +105,7 @@ final class IncomingCallPanel: NSPanel {
     static let cornerRadius: CGFloat = 24
 
     /// Top right of the screen with the menu bar, where notification banners show.
-    func present() {
+    func present(ring: Bool = false) {
         if let screen = NSScreen.screens.first {
             let visible = screen.visibleFrame
             let margin = Self.shadowMargin
@@ -111,12 +113,40 @@ final class IncomingCallPanel: NSPanel {
                                    y: visible.maxY - Self.size.height - 12 - margin))
         }
         orderFrontRegardless()
+        if ring { startRinging() }
+    }
+
+    override func close() {
+        stopRinging()
+        super.close()
+    }
+
+    private func startRinging() {
+        // This panel owns its playback, so stopping it can't interrupt another sound.
+        guard ringTimer == nil, let sound = NSSound(named: NSSound.Name("Glass"))?.copy() as? NSSound else { return }
+        ringSound = sound
+        sound.play()
+        let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                guard self.isVisible else { self.stopRinging(); return }
+                if let sound = self.ringSound, !sound.isPlaying { sound.play() }
+            }
+        }
+        ringTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stopRinging() {
+        ringTimer?.invalidate()
+        ringTimer = nil
+        ringSound?.stop()
+        ringSound = nil
     }
 
     override var canBecomeKey: Bool { true }
 
-    /// A round button: red declines, green answers; the dialog's other button (closing it, in the
-    /// account's language) is a gray ✕.
+    /// A round button: red declines, green answers, gray opens Messenger or closes the banner.
     private func makeButton(_ button: Button) -> NSView {
         let accepts = buttons.filter { $0.tone == "accept" }
         let symbol: String
@@ -135,7 +165,7 @@ final class IncomingCallPanel: NSPanel {
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                     ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.12)
             }
-            (symbol, color, symbolColor) = ("xmark", gray, .labelColor)
+            (symbol, color, symbolColor) = (button.tone == "open" ? "arrow.up.right" : "xmark", gray, .labelColor)
         }
         let view = RoundCallButton(symbol: symbol, label: button.label, color: color, symbolColor: symbolColor)
         view.target = self

@@ -328,7 +328,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
                 menuItem.tag = filter.rawValue
                 menuItem.image = NSImage(systemSymbolName: filter.symbol, accessibilityDescription: nil)
                 // macOS 27 hides menu images unless asked.
+                #if HERMES_MACOS27_SDK
                 if #available(macOS 27, *) { menuItem.preferredImageVisibility = .visible }
+                #endif
                 menu.addItem(menuItem)
             }
             let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
@@ -388,19 +390,15 @@ final class MainSplitViewController: NSSplitViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let sidebar = NSSplitViewItem(sidebarWithViewController: list)
+        let sidebar = NSSplitViewItem.docked(list, sidebar: true, top: [list.searchAccessory])
         sidebar.minimumThickness = 240
         sidebar.maximumThickness = 420
         sidebar.canCollapse = true
         // Keep the sidebar's width when the window is resized.
         sidebar.holdingPriority = .defaultLow + 10
-        sidebar.addTopAlignedAccessoryViewController(list.searchAccessory)
 
-        let content = NSSplitViewItem(viewController: chat)
+        let content = NSSplitViewItem.docked(chat, top: [chat.searchAccessory], bottom: [chat.composeAccessory, chat.requestAccessory])
         content.minimumThickness = 380
-        content.addBottomAlignedAccessoryViewController(chat.composeAccessory)
-        content.addBottomAlignedAccessoryViewController(chat.requestAccessory)
-        content.addTopAlignedAccessoryViewController(chat.searchAccessory)
 
         addSplitViewItem(sidebar)
         addSplitViewItem(content)
@@ -409,9 +407,13 @@ final class MainSplitViewController: NSSplitViewController {
             DispatchQueue.main.async { self?.onSidebarCollapsedChanged?() }
         }
 
-        list.onSelect = { [weak self] threadID in
+        list.onSelect = { [weak self] threadID, requestsWebHistory in
             guard let self else { return }
-            self.chat.show(threadID: threadID)
+            if let threadID, self.chat.threadID == threadID, requestsWebHistory {
+                self.chat.requestWebHistory(threadID: threadID)
+                return
+            }
+            self.chat.show(threadID: threadID, requestsWebHistory: requestsWebHistory)
             self.onConversationChanged?(self.selectedConversation)
         }
 

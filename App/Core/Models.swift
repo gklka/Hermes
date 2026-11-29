@@ -32,6 +32,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     var lastActivity: Int64
     var unreadCount: Int
     var isGroup: Bool
+    var supportsEveryoneMention: Bool?
     var isEncrypted: Bool
     var isMuted: Bool
     var isMarketplace: Bool
@@ -243,6 +244,17 @@ struct StateEvent: Decodable {
     let state: ConnectionState
     let account: Account?
     let error: String?
+}
+
+/// A live encrypted Messenger call notification. The ID stays the same when the call ends.
+struct IncomingCallEvent: Decodable {
+    let id: String
+    let threadID: String
+    let callerID: String
+    let isVideo: Bool
+    /// Milliseconds since epoch.
+    let timestamp: Int64
+    let isRinging: Bool
 }
 
 struct MessageRemovedEvent: Decodable {

@@ -9,6 +9,7 @@ import Combine
 /// +Compose (sending, editing, typing). Their state is here, since extensions can't hold it.
 final class ChatViewController: NSViewController {
     private(set) var threadID: String?
+    private(set) var requestsWebHistory = false
 
     enum Row: Hashable {
         case separator(String)
@@ -38,7 +39,7 @@ final class ChatViewController: NSViewController {
     private let progressLine = ChatProgressLine()
     var rows: [Row] = []
     private var cancellables: Set<AnyCancellable> = []
-    private var lastConversation: Conversation?
+    private(set) var lastConversation: Conversation?
     /// Checks for the user coming back while the chat on screen waits to be read.
     private var idleTimer: Timer?
     private var lastBubbleMaxWidth: CGFloat = 0
@@ -129,10 +130,7 @@ final class ChatViewController: NSViewController {
     private var keyMonitors: [Any] = []
     /// Edited messages whose earlier versions are shown.
     var expandedEdits: Set<String> = []
-    /// The attachment shown by each media viewer item (the chat's pictures and videos), to load
-    /// it and to zoom from its picture in the chat.
-    var previewEntries: [(message: ChatMessage, attachment: Attachment)] = []
-    /// Identifies the current Quick Look session, so late downloads don't touch a newer one.
+    /// Identifies the latest request to open a media viewer from this chat.
     var previewSession: UUID?
     /// Files shown in the system Quick Look panel (non-media attachments).
     var quickLookFiles: [URL] = []
@@ -237,6 +235,9 @@ final class ChatViewController: NSViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(didLiveScroll), name: NSScrollView.didLiveScrollNotification, object: scrollView
+        )
 
         Self.instances.add(self)
         WebHistoryImporter.shared.onStateChange = { threadID in
@@ -245,10 +246,6 @@ final class ChatViewController: NSViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(updateProgressLine), name: WebHistoryImporter.activityDidChange, object: WebHistoryImporter.shared
         )
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(restoreWindowClosed), name: NSWindow.willCloseNotification, object: WebSyncController.shared.window
-        )
-
         // No notifications for a chat that's on screen (in the main window or its own).
         Notifier.shared.isThreadVisible = { threadID in
             Self.instances.allObjects.contains { $0.threadID == threadID && $0.isOnScreen }
@@ -306,6 +303,7 @@ final class ChatViewController: NSViewController {
             let changed = conversation?.participants != old?.participants
                 || conversation?.isGroup != old?.isGroup
                 || conversation?.isEncrypted != old?.isEncrypted
+                || conversation?.supportsEveryoneMention != old?.supportsEveryoneMention
                 || conversation?.bubbleColors != old?.bubbleColors
                 || conversation?.quickEmoji != old?.quickEmoji
                 || conversation?.requestList != old?.requestList
@@ -338,17 +336,6 @@ final class ChatViewController: NSViewController {
         }
     }
 
-    /// After the user restored chats in the web window, pick up the chat list (every chat view
-    /// asks; they wait for the same import) and retry this chat.
-    @objc private func restoreWindowClosed() {
-        Task {
-            await WebChatImporter.shared.runOnce()
-            if let threadID, WebHistoryImporter.shared.needsRestore.contains(threadID) {
-                WebHistoryImporter.shared.importHistory(threadID: threadID)
-            }
-        }
-    }
-
     override func viewDidLayout() {
         super.viewDidLayout()
         // Reloading re-measures every row, far too slow for each step of a live resize; the
@@ -369,7 +356,7 @@ final class ChatViewController: NSViewController {
 
     // MARK: - Showing a chat
 
-    func show(threadID: String?) {
+    func show(threadID: String?, requestsWebHistory: Bool = true) {
         if editTarget != nil {
             // Leaving the chat cancels the edit and brings back what was typed before it.
             finishEditing()
@@ -385,6 +372,8 @@ final class ChatViewController: NSViewController {
             stopTyping()
         }
         self.threadID = threadID
+        self.requestsWebHistory = false
+        openingThread = threadID.flatMap { store.hasLoadedMessages(in: $0) ? nil : $0 }
         autoLoadedOlder = nil
         if let previous, previous != threadID {
             // What the web app was asked for that chat isn't needed now (unless it's open elsewhere).
@@ -411,25 +400,35 @@ final class ChatViewController: NSViewController {
         Notifier.shared.clear(threadID: threadID)
         compose.focus()
         store.refreshTheme(threadID)
-        let encrypted = store.conversation(threadID)?.isEncrypted == true
-        if encrypted {
-            // Queued at once (the Activity window shows it), even while another chat is being
-            // read; and before the first page, which then doesn't fetch the server's history
-            // (the unencrypted past) ahead of the latest messages.
-            WebHistoryImporter.shared.importHistory(threadID: threadID)
-        }
-        openingThread = threadID
+        let needsFirstPage = openingThread == threadID
+        if requestsWebHistory { requestWebHistory(threadID: threadID) }
         Task {
-            await store.openThread(threadID)
-            if self.threadID == threadID {
+            if needsFirstPage { await store.openThread(threadID) }
+            guard self.threadID == threadID else { return }
+            let finishedOpening = needsFirstPage && openingThread == threadID
+            if finishedOpening {
                 openingThread = nil
                 // A pending reveal (e.g. from Spotlight) scrolls to its message instead.
                 reload(scrollToBottom: pendingReveal == nil)
-                markReadIfVisible()
             }
-            if encrypted {
-                // A theme changed while the app wasn't running only shows in the web app;
-                // reading it waits its turn for the page too.
+            markReadIfVisible()
+            if finishedOpening, self.requestsWebHistory, lastConversation?.isEncrypted == true {
+                await WebThemeReader.shared.refresh(threadID: threadID)
+            }
+        }
+    }
+
+    /// Starts web work when the user opens a chat or interacts with its history.
+    func requestWebHistory(threadID: String) {
+        guard self.threadID == threadID, !requestsWebHistory else { return }
+        requestsWebHistory = true
+        guard lastConversation?.isEncrypted == true else { return }
+        // Queue the latest messages before the first page can ask for older server history.
+        WebHistoryImporter.shared.importHistory(threadID: threadID)
+        if openingThread == nil {
+            scrolled()
+            Task {
+                guard self.threadID == threadID, requestsWebHistory else { return }
                 await WebThemeReader.shared.refresh(threadID: threadID)
             }
         }
@@ -450,18 +449,19 @@ final class ChatViewController: NSViewController {
         progressLine.setProgress(threadID.flatMap { WebHistoryImporter.shared.firstReadProgress($0) }, chat: threadID)
     }
 
-    /// In a group chat, its other members can be tagged with @ (not in encrypted groups, whose
-    /// tags the core doesn't send).
+    /// Group chats can offer @everyone when the core supports it. Individual tags are sent in
+    /// unencrypted groups.
     private func updateMentionCandidates() {
-        guard let conversation = lastConversation, conversation.isGroup, !conversation.isEncrypted else {
+        guard let conversation = lastConversation, conversation.isGroup else {
             compose.mentionCandidates = []
             return
         }
         let selfID = store.account?.id
-        compose.mentionCandidates = conversation.participants
+        let people = conversation.isEncrypted ? [] : conversation.participants
             .filter { $0.id != selfID && !$0.name.isEmpty }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { MentionCandidate(id: $0.id, name: $0.name, avatarURL: $0.avatarURL) }
+        compose.mentionCandidates = conversation.supportsEveryoneMention == true ? [.everyone] + people : people
     }
 
     /// The chat is in front of the user, who is there: shown, and the computer isn't idle (a
@@ -539,33 +539,23 @@ final class ChatViewController: NSViewController {
     /// The compose bar, at the bottom of the chat's split view item; messages scroll under it
     /// with a soft edge, like Messages. A message request shows its Block / Delete / Accept bar
     /// there instead.
-    lazy var composeAccessory: NSSplitViewItemAccessoryViewController = Self.accessory(compose)
+    lazy var composeAccessory: SplitAccessory = SplitAccessory(compose)
 
     /// In a message request, instead of the compose bar: Block / Delete / Accept (+Requests).
-    lazy var requestAccessory: NSSplitViewItemAccessoryViewController = {
-        let accessory = Self.accessory(requestBar)
+    lazy var requestAccessory: SplitAccessory = {
+        let accessory = SplitAccessory(requestBar)
         accessory.isHidden = true
         return accessory
     }()
 
     /// Find in Chat's bar, at the top of the chat's split view item (hidden until used).
-    lazy var searchAccessory: NSSplitViewItemAccessoryViewController = {
+    lazy var searchAccessory: SplitAccessory = {
         searchBar.onChange = { [weak self] text in self?.searchChanged(text) }
         searchBar.onClose = { [weak self] in self?.endSearch() }
-        let accessory = Self.accessory(searchBar)
+        let accessory = SplitAccessory(searchBar)
         accessory.isHidden = true
         return accessory
     }()
-
-    private static func accessory(_ view: NSView) -> NSSplitViewItemAccessoryViewController {
-        let accessory = NSSplitViewItemAccessoryViewController()
-        accessory.view = view
-        accessory.automaticallyAppliesContentInsets = false
-        if #available(macOS 26.1, *) {
-            accessory.preferredScrollEdgeEffectStyle = .soft
-        }
-        return accessory
-    }
 
     // MARK: - Rows
 
@@ -580,18 +570,26 @@ final class ChatViewController: NSViewController {
 
     private func buildRows() -> [Row] {
         guard let threadID, let conversation = store.conversation(threadID) else { return [] }
+        var layout = MessageCellView.Layout()
+        layout.maxWidth = bubbleMaxWidth
+        layout.outgoingColors = BubbleColors.theme(conversation.bubbleColors)
+        let participantsByID = conversation.isGroup
+            ? Dictionary(conversation.participants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            : nil
         // Find in Chat shows only what it found: each result alone, under its exact time (the
         // result count is in the search bar).
         if let searchResults {
             return searchResults.flatMap { message in
                 [.separator(Formatters.exact(message.date)),
-                 messageRow(message, in: conversation, continuesPrevious: false, continuesToNext: false)]
+                 messageRow(message, layout: layout, participantsByID: participantsByID,
+                            continuesPrevious: false, continuesToNext: false)]
             }
         }
 
         let messages = store.messages(in: threadID)
         let seenAt = Self.readPositions(in: messages, of: conversation, selfID: store.account?.id)
         var result: [Row] = []
+        result.reserveCapacity(messages.count)
         if WebHistoryImporter.shared.isPending(threadID) {
             // Queued or being imported from the web app (e.g. still downloading after a restore).
             result.append(.loading)
@@ -599,7 +597,8 @@ final class ChatViewController: NSViewController {
             // No restore prompt or older history: a request is what Messenger sent with it.
         } else if conversation.isEncrypted && (messages.isEmpty || WebHistoryImporter.shared.needsRestore.contains(threadID)) {
             result.append(.restore)
-        } else if !messages.isEmpty && (store.hasOlderMessages(threadID) || WebHistoryImporter.shared.hasEarlier(threadID)) {
+        } else if !messages.isEmpty && (store.hasOlderMessages(threadID) ||
+            (requestsWebHistory && WebHistoryImporter.shared.hasEarlier(threadID))) {
             // Scrolling up to it loads them (scrolled()).
             result.append(.loading)
         }
@@ -633,7 +632,7 @@ final class ChatViewController: NSViewController {
                 continue
             }
             result.append(messageRow(
-                message, in: conversation,
+                message, layout: layout, participantsByID: participantsByID,
                 continuesPrevious: !startsSection && previous.map { Self.inSameRun($0, message) } ?? false,
                 continuesToNext: next.map { Self.inSameRun(message, $0) } ?? false
             ))
@@ -654,14 +653,13 @@ final class ChatViewController: NSViewController {
         return result
     }
 
-    private func messageRow(_ message: ChatMessage, in conversation: Conversation, continuesPrevious: Bool, continuesToNext: Bool) -> Row {
-        var layout = MessageCellView.Layout()
-        layout.maxWidth = bubbleMaxWidth
+    private func messageRow(_ message: ChatMessage, layout: MessageCellView.Layout, participantsByID: [String: Participant]?,
+                            continuesPrevious: Bool, continuesToNext: Bool) -> Row {
+        var layout = layout
         layout.isFirstInGroup = !continuesPrevious
-        layout.outgoingColors = BubbleColors.theme(conversation.bubbleColors)
         layout.showsEditHistory = expandedEdits.contains(message.id)
-        if conversation.isGroup && !message.isFromMe {
-            let participant = store.participant(message.senderID, in: conversation.id)
+        if let participantsByID, !message.isFromMe {
+            let participant = participantsByID[message.senderID]
             layout.senderName = participant?.name ?? "Unknown"
             layout.senderRealName = participant?.realName
             layout.avatarURL = participant?.avatarURL
@@ -692,13 +690,19 @@ final class ChatViewController: NSViewController {
     /// watermark), by message ID. Not one they sent themselves: that they've seen their own
     /// message says nothing (and someone who wrote last has read everything before).
     private static func readPositions(in messages: [ChatMessage], of conversation: Conversation, selfID: String?) -> [String: [Participant]] {
-        let candidates = messages.filter { !$0.isSystem && $0.status != .pending && $0.status != .failed }
+        var candidates: [ChatMessage] = []
+        var lastSentAt: [String: Int64] = [:]
+        candidates.reserveCapacity(messages.count)
+        for message in messages where !message.isSystem && message.status != .pending && message.status != .failed {
+            candidates.append(message)
+            lastSentAt[message.senderID] = message.timestamp
+        }
         guard !candidates.isEmpty else { return [:] }
         var positions: [String: [Participant]] = [:]
         for participant in conversation.participants where participant.id != selfID {
             // Sending a message means having read everything up to it, even when the read
             // watermark (stale, or not synced yet) is older.
-            let ownLast = candidates.last { $0.senderID == participant.id }?.timestamp ?? 0
+            let ownLast = lastSentAt[participant.id] ?? 0
             let watermark = max(participant.readWatermark ?? 0, ownLast)
             guard watermark > 0 else { continue }
             // The last message at or before the watermark (the messages are in time order).
@@ -825,7 +829,7 @@ final class ChatViewController: NSViewController {
         let importer = WebHistoryImporter.shared
         if case .loading = rows.first, let threadID, autoLoadedOlder != threadID, !importer.isPending(threadID),
            scrollView.contentView.bounds.minY < 200 {
-            if store.reachedHistoryStart(threadID), importer.hasEarlier(threadID) {
+            if requestsWebHistory, store.reachedHistoryStart(threadID), importer.hasEarlier(threadID) {
                 autoLoadedOlder = threadID
                 importer.loadEarlier(threadID: threadID)
             } else if !isLoadingOlder {

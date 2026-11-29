@@ -30,6 +30,9 @@
 	<string>Hermes uses the microphone for Messenger calls.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Hermes uses the camera for Messenger video calls.</string>
+	<!-- Import Visible Messages and Import from Safari. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Hermes reads the Messenger conversation in Safari’s active tab when you choose Import from Safari.</string>
 	<!-- Updates (Sparkle): the latest GitHub release's appcast.xml (Support/release-appcast.sh).
 	     Its private key is in the login Keychain of the machine that made it (generate_keys). -->
 	<key>SUFeedURL</key>

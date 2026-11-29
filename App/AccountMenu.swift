@@ -19,7 +19,9 @@ final class AccountMenu: NSObject, NSMenuDelegate {
             let picture = NSImage(contentsOf: Accounts.pictureFile(for: account.key))
             item.image = RoundAvatar.image(picture, name: name, size: 20)
             // macOS 27 hides menu items' images unless asked to show them.
+            #if HERMES_MACOS27_SDK
             if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
+            #endif
             if accounts.count > 1, Accounts.isMainAccount(account) {
                 item.subtitle = "Main account, in Spotlight, Siri and Shortcuts"
             }
