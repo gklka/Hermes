@@ -277,8 +277,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
         filterItem?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Filter")
     }
 
-    /// Filter and Open Chat belong to the sidebar, so they're hidden while it's collapsed.
+    /// macOS 15+ can hide sidebar toolbar items without changing the saved toolbar layout.
+    /// On macOS 14, leave these actions available when the sidebar is collapsed.
     private func updateSidebarItems() {
+        guard #available(macOS 15.0, *) else { return }
         let collapsed = split.isSidebarCollapsed
         filterItem?.isHidden = collapsed
         newMessageToolbarItem?.isHidden = collapsed
@@ -316,7 +318,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
             item.target = self
             item.action = #selector(newChat(_:))
             if flag {
-                item.isHidden = split.isSidebarCollapsed
+                if #available(macOS 15.0, *) { item.isHidden = split.isSidebarCollapsed }
                 newMessageToolbarItem = item
             }
             return item
@@ -328,7 +330,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
                 menuItem.tag = filter.rawValue
                 menuItem.image = NSImage(systemSymbolName: filter.symbol, accessibilityDescription: nil)
                 // macOS 27 hides menu images unless asked.
+                #if HERMES_MACOS27_SDK
                 if #available(macOS 27, *) { menuItem.preferredImageVisibility = .visible }
+                #endif
                 menu.addItem(menuItem)
             }
             let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
@@ -338,7 +342,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
             item.toolTip = "Filter Conversations"
             item.image = NSImage(systemSymbolName: "line.3.horizontal.decrease.circle", accessibilityDescription: "Filter")
             if flag {
-                item.isHidden = split.isSidebarCollapsed
+                if #available(macOS 15.0, *) { item.isHidden = split.isSidebarCollapsed }
                 filterItem = item
                 updateFilterItem()
             }
@@ -388,19 +392,15 @@ final class MainSplitViewController: NSSplitViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let sidebar = NSSplitViewItem(sidebarWithViewController: list)
+        let sidebar = NSSplitViewItem.docked(list, sidebar: true, top: [list.searchAccessory])
         sidebar.minimumThickness = 240
         sidebar.maximumThickness = 420
         sidebar.canCollapse = true
         // Keep the sidebar's width when the window is resized.
         sidebar.holdingPriority = .defaultLow + 10
-        sidebar.addTopAlignedAccessoryViewController(list.searchAccessory)
 
-        let content = NSSplitViewItem(viewController: chat)
+        let content = NSSplitViewItem.docked(chat, top: [chat.searchAccessory], bottom: [chat.composeAccessory, chat.requestAccessory])
         content.minimumThickness = 380
-        content.addBottomAlignedAccessoryViewController(chat.composeAccessory)
-        content.addBottomAlignedAccessoryViewController(chat.requestAccessory)
-        content.addTopAlignedAccessoryViewController(chat.searchAccessory)
 
         addSplitViewItem(sidebar)
         addSplitViewItem(content)

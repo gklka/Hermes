@@ -1,3 +1,4 @@
+#if HERMES_MACOS27_SDK
 import AppIntents
 import AppKit
 
@@ -137,3 +138,4 @@ extension IntentSupport {
         return message
     }
 }
+#endif

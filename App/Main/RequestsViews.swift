@@ -65,13 +65,12 @@ final class RequestActionsView: NSView {
                                  (acceptButton, #selector(acceptClicked))] {
             button.target = self
             button.action = action
-            button.bezelStyle = .glass
-            button.borderShape = .capsule
+            button.useGlassBezel(.capsule)
             button.controlSize = .large
         }
         blockButton.hasDestructiveAction = true
         deleteButton.hasDestructiveAction = true
-        acceptButton.tintProminence = .primary
+        acceptButton.useProminentTint()
         acceptButton.keyEquivalent = "\r"
         let buttons = NSStackView(views: [blockButton, deleteButton, acceptButton])
         buttons.distribution = .fillEqually

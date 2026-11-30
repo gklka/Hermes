@@ -1,3 +1,4 @@
+#if HERMES_MACOS27_SDK
 import AppIntents
 import AppKit
 import CoreSpotlight
@@ -409,3 +410,4 @@ extension IntentPerson {
         }
     }
 }
+#endif

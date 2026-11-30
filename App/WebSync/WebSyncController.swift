@@ -544,6 +544,9 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
 private final class ResumeOnce<T> {
     var continuation: CheckedContinuation<T, Error>?
 
+    // Swift 6.2 can crash optimizing this generic class's synthesized isolated deinit.
+    nonisolated deinit {}
+
     func finish(_ result: Result<T, Error>) {
         continuation?.resume(with: result)
         continuation = nil

@@ -361,7 +361,16 @@ final class LocationCardView: NSView {
     }
 
     private func openInMaps() {
-        let item = MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), address: nil)
+        let item: MKMapItem
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            item = MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), address: nil)
+        } else {
+            item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        }
+        #else
+        item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        #endif
         item.name = location.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Shared Location"
         item.openInMaps(launchOptions: nil)
     }

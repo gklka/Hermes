@@ -97,10 +97,7 @@ struct HermesWidgetView: View {
                     // Shows through a group composite's gaps as a 5% tint of the text color; a 1:1
                     // photo covers it.
                     Circle().fill(Color.primary.opacity(0.05))
-                    Image(nsImage: RoundAvatar.image(chat.imageData.flatMap { NSImage(data: $0) }, name: chat.name, size: 120))
-                        .resizable()
-                        // Keep photos in full color when the widget is tinted, so they stay visible.
-                        .widgetAccentedRenderingMode(.fullColor)
+                    avatar(chat)
                 }
                 .frame(width: size, height: size)
                 Text(chat.name)
@@ -112,6 +109,18 @@ struct HermesWidgetView: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func avatar(_ chat: WidgetChat) -> some View {
+        let image = Image(nsImage: RoundAvatar.image(chat.imageData.flatMap { NSImage(data: $0) }, name: chat.name, size: 120))
+            .resizable()
+        if #available(macOS 15.0, *) {
+            // Keep photos in full color when the widget is tinted, so they stay visible.
+            image.widgetAccentedRenderingMode(.fullColor)
+        } else {
+            image
+        }
     }
 
     private func url(for id: String) -> URL {

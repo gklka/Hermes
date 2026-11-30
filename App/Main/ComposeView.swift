@@ -230,12 +230,12 @@ final class ComposeView: NSView, NSTextViewDelegate {
     let textView = ComposeTextView(usingTextLayoutManager: false)
     private let scrollView = NSScrollView()
     /// The field and the button are Liquid Glass, like in Messages; messages scroll under them.
-    private let fieldGlass = NSGlassEffectView()
+    private let fieldGlass = GlassBackgroundView()
     private let field = NSView()
     private let placeholder = NSTextField(labelWithString: "Message")
-    private let buttonGlass = NSGlassEffectView()
+    private let buttonGlass = GlassBackgroundView()
     private let actionButton = NSButton()
-    private let plusGlass = NSGlassEffectView()
+    private let plusGlass = GlassBackgroundView()
     /// Opens the menu with Attach File… and Create Poll….
     private let plusButton = NSButton()
     /// While making a poll (or adding choices to one): its choices, above the text.
@@ -301,7 +301,9 @@ final class ComposeView: NSView, NSTextViewDelegate {
         textView.textContainer?.widthTracksTextView = true
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = true
-        textView.writingToolsBehavior = .none
+        if #available(macOS 15.0, *) {
+            textView.writingToolsBehavior = .none
+        }
         // Apply the user's saved spelling/grammar choices over those defaults.
         textView.restoreSpellingSettings()
 
