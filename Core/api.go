@@ -18,21 +18,23 @@ type apiParticipant struct {
 }
 
 type apiConversation struct {
-	ID              string           `json:"id"`
-	Name            string           `json:"name"`
-	AvatarURL       string           `json:"avatarURL,omitempty"`
-	Snippet         string           `json:"snippet"`
-	SnippetSenderID string           `json:"snippetSenderID,omitempty"`
-	LastActivity    int64            `json:"lastActivity"`
-	UnreadCount     int              `json:"unreadCount"`
-	IsGroup         bool             `json:"isGroup"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	AvatarURL       string `json:"avatarURL,omitempty"`
+	Snippet         string `json:"snippet"`
+	SnippetSenderID string `json:"snippetSenderID,omitempty"`
+	LastActivity    int64  `json:"lastActivity"`
+	UnreadCount     int    `json:"unreadCount"`
+	IsGroup         bool   `json:"isGroup"`
+	// Whether the connection supports a thread-wide @everyone tag in this chat.
+	SupportsEveryoneMention bool `json:"supportsEveryoneMention,omitempty"`
 	// HasCustomName: the chat's name was set on Facebook (not composed from the members' names).
-	HasCustomName   bool             `json:"hasCustomName"`
-	IsEncrypted     bool             `json:"isEncrypted"`
-	IsMuted         bool             `json:"isMuted"`
-	IsMarketplace   bool             `json:"isMarketplace"`
-	RequestList     string           `json:"requestList,omitempty"` // a message request: "mayKnow" or "spam"
-	Participants    []apiParticipant `json:"participants"`
+	HasCustomName bool             `json:"hasCustomName"`
+	IsEncrypted   bool             `json:"isEncrypted"`
+	IsMuted       bool             `json:"isMuted"`
+	IsMarketplace bool             `json:"isMarketplace"`
+	RequestList   string           `json:"requestList,omitempty"` // a message request: "mayKnow" or "spam"
+	Participants  []apiParticipant `json:"participants"`
 	// Pinned messages' IDs, newest pin first. Synced from Messenger (LSSetPinnedMessage).
 	PinnedMessageIDs []string `json:"pinnedMessageIDs,omitempty"`
 	// The chat's custom Messenger theme for outgoing bubbles: one CSS color, or several for a
