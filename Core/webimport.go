@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -44,7 +47,10 @@ func (s *Store) ContactByAvatarKey(key string) string {
 		return ""
 	}
 	var id string
-	_ = s.db.QueryRow(`SELECT id FROM contacts WHERE avatar_url LIKE ? LIMIT 1`, "%"+key+"%").Scan(&id)
+	var count int
+	if err := s.db.QueryRow(`SELECT coalesce(min(id), ''), count(*) FROM contacts WHERE instr(avatar_url, ?) > 0`, key).Scan(&id, &count); err != nil || count != 1 {
+		return ""
+	}
 	return id
 }
 
@@ -122,10 +128,11 @@ func (c *Core) importWebThreads(rows []webThreadRow) apiThreadImportResult {
 	imported := 0
 	prevTs := now
 	for i, r := range rows {
-		userID := r.UserID
-		if userID == "" {
-			userID = c.store.Get(kvWebMap + r.WebID)
-		}
+		// A reciprocal native key identifies an encrypted direct chat even when the
+		// sidebar previously matched the route by a shared default avatar.
+		nativeOwner := c.verifiedNativeWebThread(r.WebID)
+		previousOwner := c.store.Get(kvWebMap + r.WebID)
+		userID := firstNonEmpty(nativeOwner, r.UserID, previousOwner)
 		if userID == "" {
 			userID = c.store.ContactByAvatarKey(avatarKey(r.AvatarURL))
 		}
@@ -148,6 +155,9 @@ func (c *Core) importWebThreads(rows []webThreadRow) apiThreadImportResult {
 		snippet := r.Snippet
 		if snippetCounts[snippet] > 2 {
 			snippet = ""
+		}
+		if nativeOwner != "" && previousOwner != "" && previousOwner != nativeOwner && c.store.Get(kvWebID+previousOwner) == r.WebID {
+			c.restoreMisassignedSidebarPreview(cs, previousOwner, snippet)
 		}
 		c.store.UpsertContact(userID, "", r.AvatarURL)
 		if c.store.ContactName(userID) == "" {
@@ -184,6 +194,38 @@ func (c *Core) importWebThreads(rows []webThreadRow) apiThreadImportResult {
 	c.flush(cs)
 	c.log.Info().Int("rows", len(rows)).Int("imported", imported).Int("unresolved", len(unresolved)).Msg("Imported web chat list")
 	return apiThreadImportResult{Imported: imported, Unresolved: unresolved}
+}
+
+// A sidebar-only preview can outlive the alias that supplied it. Repair it only when
+// the corrected row still shows that exact preview and the other chat has its own native route.
+func (c *Core) restoreMisassignedSidebarPreview(cs *changeSet, threadID, observed string) {
+	normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	observed = normalize(observed)
+	if observed == "" {
+		return
+	}
+	thread := c.store.GetThread(threadID)
+	if thread == nil || thread.SnippetSenderID != "" || normalize(thread.Snippet) != observed || c.verifiedNativeWebThread(thread.FBKey) != threadID {
+		return
+	}
+	var text, sender string
+	var newest int64
+	if latest := c.store.ListMessages(threadID, 0, 1); len(latest) == 1 {
+		m := latest[0]
+		newest, sender = m.Timestamp, m.SenderID
+		if !m.IsUnsent {
+			text = snippetFor(m.Text, len(m.Attachments) > 0)
+		}
+	}
+	result, err := c.store.db.Exec(`UPDATE threads SET snippet=?, snippet_sender_id=?
+		WHERE id=? AND snippet=? AND snippet_sender_id='' AND last_activity=?
+		AND NOT EXISTS (SELECT 1 FROM messages WHERE thread_id=? AND (?=0 OR timestamp>?))`,
+		text, sender, threadID, thread.Snippet, thread.LastActivity, threadID, newest, newest)
+	if err == nil {
+		if changed, _ := result.RowsAffected(); changed > 0 {
+			cs.thread(threadID)
+		}
+	}
 }
 
 // MARK: - Message history
@@ -355,17 +397,33 @@ func repeatedTexts(messages []webMessage) map[string]bool {
 // importWebMessages stores decrypted history read from the web app for a 1:1 encrypted chat.
 // Messages the live connection already delivered are left alone, except placeholders stored
 // before the history was restored, which are replaced with the real message.
-func (c *Core) importWebMessages(threadID string, messages []webMessage) apiMessageImportResult {
+func (c *Core) importWebMessages(threadID string, messages []webMessage, preserveReadState bool) (apiMessageImportResult, error) {
 	self := c.selfID()
 	cs := newChangeSet()
 	imported := 0
 	unrestored := 0
+	duplicates := 0
+	blank := 0
+	invalidID := 0
+	updated := 0
 	var newest *messageRow
+	var writeErr error
+	storeMessage := func(message *messageRow) bool {
+		if err := c.store.PutMessage(message); err != nil {
+			if writeErr == nil {
+				writeErr = fmt.Errorf("could not save imported message: %w", err)
+			}
+			return false
+		}
+		cs.message(message.ID)
+		return true
+	}
 	repeated := repeatedTexts(messages)
 	isPlaceholder := func(text string) bool { return isUnrestoredPlaceholder(text) || repeated[text] }
 	for _, wm := range messages {
 		id, ts, ok := webMessageID(wm.DOMID)
 		if !ok {
+			invalidID++
 			continue
 		}
 		if isPlaceholder(wm.Text) && len(wm.Images) == 0 {
@@ -396,9 +454,10 @@ func (c *Core) importWebMessages(threadID string, messages []webMessage) apiMess
 			if c.fillLinkPicture(existing, wm.Links) {
 				changed = true
 			}
-			if changed {
-				c.store.PutMessage(existing)
-				cs.message(id)
+			if !changed {
+				duplicates++
+			} else if storeMessage(existing) {
+				updated++
 			}
 			continue
 		}
@@ -442,10 +501,12 @@ func (c *Core) importWebMessages(threadID string, messages []webMessage) apiMess
 			row.Attachments = append(row.Attachments, storedAttachment{apiAttachment: att})
 		}
 		if row.Text == "" && len(row.Attachments) == 0 {
+			blank++
 			continue
 		}
-		c.store.PutMessage(row)
-		cs.message(id)
+		if !storeMessage(row) {
+			continue
+		}
 		imported++
 		if newest == nil || ts > newest.Timestamp {
 			newest = row
@@ -453,24 +514,32 @@ func (c *Core) importWebMessages(threadID string, messages []webMessage) apiMess
 	}
 	if newest != nil {
 		c.store.BumpThread(threadID, newest.Timestamp, snippetFor(newest.Text, len(newest.Attachments) > 0), newest.SenderID)
-		// What's imported is history: new messages arrive over the encrypted connection first,
-		// and the chat's read position may be from before it was encrypted (years old), so
-		// imported chats would look unread.
-		c.store.SetThreadLastRead(threadID, newest.Timestamp)
+		if preserveReadState {
+			if err := c.store.initializeThreadLastRead(threadID, newest.Timestamp); err != nil && writeErr == nil {
+				writeErr = fmt.Errorf("could not initialize imported chat's read position: %w", err)
+			}
+		} else {
+			// The chat's read position may be from before it was encrypted.
+			c.store.SetThreadLastRead(threadID, newest.Timestamp)
+		}
 		cs.thread(threadID)
 	}
 	// The chat's read position isn't known (it came from the web app's chat list, e.g. after
 	// a new login): its history counts as read, or every imported chat would look unread.
 	// Messages arriving from now on count as usual.
-	if t := c.store.GetThread(threadID); t != nil && t.LastRead == 0 {
-		if latest := c.store.ListMessages(threadID, 0, 1); len(latest) == 1 {
-			c.store.SetThreadLastRead(threadID, latest[0].Timestamp)
-			cs.thread(threadID)
+	if !preserveReadState {
+		if t := c.store.GetThread(threadID); t != nil && t.LastRead == 0 {
+			if latest := c.store.ListMessages(threadID, 0, 1); len(latest) == 1 {
+				c.store.SetThreadLastRead(threadID, latest[0].Timestamp)
+				cs.thread(threadID)
+			}
 		}
 	}
 	c.flush(cs)
-	c.log.Info().Str("thread_id", threadID).Int("received", len(messages)).Int("imported", imported).Int("unrestored", unrestored).Msg("Imported web message history")
-	return apiMessageImportResult{Imported: imported, Unrestored: unrestored}
+	c.log.Info().Str("thread_id", threadID).Int("received", len(messages)).
+		Int("imported", imported).Int("unrestored", unrestored).Int("duplicates", duplicates).
+		Int("blank", blank).Int("invalid_id", invalidID).Int("updated", updated).Msg("Imported web message history")
+	return apiMessageImportResult{Imported: imported, Unrestored: unrestored}, writeErr
 }
 
 // webReacted is the reactions the web app shows on a message imported before.
@@ -507,14 +576,154 @@ func (c *Core) saveWebImage(messageID string, index int, img webImage) (string, 
 	return path, os.WriteFile(path, data, 0o600)
 }
 
-// webThreadID is the web app's ID of an encrypted chat: its Facebook thread key, which Messenger
-// tells us for every encrypted chat (mapThread), or else the one read from the web app's chat
-// list (which only shows the chats it has loaded). "" if neither is known.
-func (c *Core) webThreadID(threadID string) string {
-	if t := c.store.GetThread(threadID); t != nil && t.Type.IsWhatsApp() && t.FBKey != "" && t.FBKey != threadID {
-		return t.FBKey
+// verifiedNativeWebThread confirms both directions of a native encrypted direct chat route.
+func (c *Core) verifiedNativeWebThread(webID string) string {
+	if !canonicalNumericID(webID) {
+		return ""
 	}
-	return c.store.Get(kvWebID + threadID)
+	owner := c.store.Get(kvThreadMap + webID)
+	if owner == "" {
+		return ""
+	}
+	thread := c.store.GetThread(owner)
+	if thread == nil || thread.FBKey != webID || thread.Type != table.ENCRYPTED_OVER_WA_ONE_TO_ONE || thread.IsRequest() {
+		return ""
+	}
+	return owner
+}
+
+// webThreadID prefers reciprocal sidebar mappings when the native route agrees with them.
+// A verified native owner takes precedence over a conflicting sidebar alias.
+func (c *Core) webThreadID(threadID string) string {
+	sidebarID := c.store.Get(kvWebID + threadID)
+	sidebarOwner := ""
+	if sidebarID != "" {
+		sidebarOwner = c.store.Get(kvWebMap + sidebarID)
+		if sidebarOwner == threadID {
+			if nativeOwner := c.verifiedNativeWebThread(sidebarID); nativeOwner == "" || nativeOwner == threadID {
+				return sidebarID
+			}
+		}
+	}
+	claimedByOther := func(prefix, id string) bool {
+		owner := c.store.Get(prefix + id)
+		return owner != "" && owner != threadID
+	}
+	if t := c.store.GetThread(threadID); t != nil && t.Type.IsWhatsApp() && t.FBKey != "" && t.FBKey != threadID {
+		if c.verifiedNativeWebThread(t.FBKey) == threadID || (!claimedByOther(kvWebMap, t.FBKey) && !claimedByOther(kvThreadMap, t.FBKey)) {
+			return t.FBKey
+		}
+	}
+	if sidebarID != "" && sidebarOwner == "" && !claimedByOther(kvThreadMap, sidebarID) {
+		return sidebarID
+	}
+	return ""
+}
+
+// resolveVisibleWebThread requires a verified route before importing history from a page
+// the user opened. A reverse mapping for an older alias can still be present in the store.
+func (c *Core) resolveVisibleWebThread(webID string) string {
+	if id, err := strconv.ParseUint(webID, 10, 64); err != nil || id == 0 {
+		return ""
+	}
+	threadID := c.store.Get(kvWebMap + webID)
+	fromSidebar := threadID != ""
+	if fromSidebar {
+		if nativeOwner := c.verifiedNativeWebThread(webID); nativeOwner != "" && nativeOwner != threadID {
+			return nativeOwner
+		}
+		if c.store.Get(kvWebID+threadID) != webID {
+			return ""
+		}
+	} else {
+		threadID = c.store.Get(kvThreadMap + webID)
+		if threadID == "" {
+			return ""
+		}
+	}
+	thread := c.store.GetThread(threadID)
+	if thread == nil || thread.Type != table.ENCRYPTED_OVER_WA_ONE_TO_ONE || thread.IsRequest() {
+		return ""
+	}
+	if !fromSidebar && (thread.FBKey != webID || c.webThreadID(threadID) != webID) {
+		return ""
+	}
+	return threadID
+}
+
+func canonicalNumericID(id string) bool {
+	number, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && number > 0 && strconv.FormatUint(number, 10) == id
+}
+
+// visibleWebThreadEvidence returns the native chat identity repeated by Messenger's timeline
+// message IDs. A single row can't establish a new alias, and mixed chat IDs are ambiguous.
+func visibleWebThreadEvidence(domIDs []string) string {
+	var threadID string
+	seen := map[string]struct{}{}
+	for _, domID := range domIDs {
+		owner, messageID, found := strings.Cut(domID, "@msgr.")
+		if !found || !canonicalNumericID(owner) || !canonicalNumericID(messageID) || (threadID != "" && owner != threadID) {
+			return ""
+		}
+		if _, timestamp, ok := webMessageID(domID); !ok || timestamp <= 1_262_304_000_000 {
+			return ""
+		}
+		threadID = owner
+		seen[messageID] = struct{}{}
+	}
+	if len(seen) < 2 {
+		return ""
+	}
+	return threadID
+}
+
+// bindObservedWebThread records an alias only when the already-known direct chat and the
+// unclaimed web route agree with the message list. Verify ownership and write both directions
+// in one transaction so concurrent lookups can't create a mismatched pair.
+func (c *Core) bindObservedWebThread(ctx context.Context, webID string, domIDs []string) (string, error) {
+	threadID := visibleWebThreadEvidence(domIDs)
+	self := c.selfID()
+	if !canonicalNumericID(webID) || threadID == "" || self == "" || threadID == self {
+		return "", nil
+	}
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	thread, err := scanThread(tx.QueryRowContext(ctx, `SELECT `+threadColumns+` FROM threads WHERE id=?`, threadID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if thread.Type != table.ENCRYPTED_OVER_WA_ONE_TO_ONE || thread.IsRequest() {
+		return "", nil
+	}
+
+	webKey, nativeKey, preferredKey := kvWebMap+webID, kvThreadMap+webID, kvWebID+threadID
+	var conflict bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM kv WHERE value<>'' AND (
+			key IN (?, ?) OR (key=? AND value<>?) OR (key LIKE ? AND key<>? AND value=?)
+		) UNION ALL
+		SELECT 1 FROM threads WHERE id<>? AND (id=? OR fb_key=?)
+	)`, webKey, nativeKey, preferredKey, webID, kvWebID+"%", preferredKey, webID, threadID, webID, webID).Scan(&conflict)
+	if err != nil || conflict {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, `
+		INSERT INTO kv (key, value) VALUES (?, ?), (?, ?)
+		ON CONFLICT (key) DO UPDATE SET value=excluded.value
+	`, webKey, threadID, preferredKey, webID); err != nil {
+		return "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	return threadID, nil
 }
 
 // webThreadPath is where the web app shows a chat, or "" if the encrypted chat's web ID isn't known yet.

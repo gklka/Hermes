@@ -54,14 +54,13 @@ final class CallManager: NSObject, WKUIDelegate, WKScriptMessageHandler {
         CoreBridge.shared.log("Calls: starting \(video ? "video" : "audio") call in \(threadID)")
         Task {
             do {
-                guard await web.start(showWindow: false) else { throw CallError.notLoggedIn }
                 guard let path = await ChatStore.shared.webPath(for: threadID) else { throw CallError.chatNotOnWeb }
                 let web = web
                 // The call's popup needs its chat to stay open in the page.
-                let clicked = try await web.withExclusiveAccess(parks: false) {
+                let clicked = try await web.withExclusiveAccess(parks: false, prioritizing: true) {
                     // The window may have been closed while waiting for the page.
                     guard self.pendingWindow === window else { return false }
-                    await web.navigate(toPath: path)
+                    try await web.navigate(toPath: path)
                     return try await web.evaluate(Self.clickCallButtonScript(video: video), as: Bool.self)
                 }
                 guard pendingWindow === window else { return }
@@ -128,7 +127,7 @@ final class CallManager: NSObject, WKUIDelegate, WKScriptMessageHandler {
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.webView === web.webView, let body = message.body as? [String: Any],
+        guard let page = web.liveWebView, message.webView === page, let body = message.body as? [String: Any],
               let kind = body["kind"] as? String else { return }
         switch kind {
         case "signal":
@@ -199,10 +198,10 @@ final class CallManager: NSObject, WKUIDelegate, WKScriptMessageHandler {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         let window: CallWindowController
-        if webView === web.webView, let pendingWindow {
+        if webView === web.liveWebView, let pendingWindow {
             window = pendingWindow
             self.pendingWindow = nil
-        } else if webView === web.webView, answeredUntil > Date() {
+        } else if webView === web.liveWebView, answeredUntil > Date() {
             answeredUntil = .distantPast
             window = CallWindowController(title: answeredName)
             add(window)
