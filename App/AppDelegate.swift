@@ -259,6 +259,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    @objc func refreshEncryptedChatList(_ sender: Any?) {
+        Task { await WebChatImporter.shared.runOnce() }
+    }
+
     @objc func showWebSync(_ sender: Any?) {
         Task { await WebSyncController.shared.start(showWindow: true) }
     }

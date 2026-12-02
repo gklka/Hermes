@@ -81,29 +81,37 @@ extension ChatViewController {
         updateFollowsBottom()
         alignGradients()
         guard let threadID, !isLoadingOlder, searchResults == nil, scrollView.contentView.bounds.minY < 200, !rows.isEmpty else { return }
-        isLoadingOlder = true
-        let count = store.messages(in: threadID).count
+        let shouldLoadLocal = !store.reachedHistoryStart(threadID)
+        isLoadingOlder = shouldLoadLocal
         // An encrypted chat goes back through the web app's history first (the server only has
         // its unencrypted past, older than all of it).
         let importer = WebHistoryImporter.shared
-        if store.conversation(threadID)?.isEncrypted == true, importer.hasEarlier(threadID) {
+        if importer.hasEarlier(threadID),
+           store.conversation(threadID)?.isEncrypted == true || !shouldLoadLocal {
             importer.loadEarlier(threadID: threadID)
         }
+        guard shouldLoadLocal else { return }
+        let count = store.messages(in: threadID).count
         Task {
             let started = await store.loadOlderMessages(threadID)
-            if !started, store.reachedHistoryStart(threadID) {
+            if self.threadID == threadID, !started, store.reachedHistoryStart(threadID) {
                 // An encrypted chat's older messages may be on the web app only.
                 WebHistoryImporter.shared.loadEarlier(threadID: threadID)
             }
-            // Give server backfill a moment before asking again.
-            try? await Task.sleep(for: .seconds(started ? 1 : 3))
+            // Stored rows are ready immediately; only wait when server backfill is pending.
+            if !started || store.messages(in: threadID).count <= count {
+                try? await Task.sleep(for: .seconds(started ? 1 : 3))
+            }
             isLoadingOlder = false
             guard self.threadID == threadID else { return }
             olderLoadsWithoutNews = store.messages(in: threadID).count > count ? 0 : olderLoadsWithoutNews + 1
             // Still at the top (the spinner showing): go on without a scroll, until it's clear
             // nothing more comes (the next ask learns there's no more and the spinner goes).
             if started, olderLoadsWithoutNews < 3 {
-                scrolled()
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.threadID == threadID else { return }
+                    self?.scrolled()
+                }
             }
         }
     }
