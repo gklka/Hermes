@@ -245,6 +245,17 @@ struct StateEvent: Decodable {
     let error: String?
 }
 
+/// A live encrypted Messenger call notification. The ID stays the same when the call ends.
+struct IncomingCallEvent: Decodable {
+    let id: String
+    let threadID: String
+    let callerID: String
+    let isVideo: Bool
+    /// Milliseconds since epoch.
+    let timestamp: Int64
+    let isRinging: Bool
+}
+
 struct MessageRemovedEvent: Decodable {
     let threadID: String
     let messageID: String

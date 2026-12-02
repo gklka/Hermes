@@ -199,6 +199,17 @@ type apiReactionEvent struct {
 	MessageText string `json:"messageText"`
 }
 
+// apiIncomingCallEvent reports a live call signal on the encrypted connection. The ID of a
+// terminal signal matches the start signal. CallerID identifies the caller on the start signal.
+type apiIncomingCallEvent struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"threadID"`
+	CallerID  string `json:"callerID"`
+	IsVideo   bool   `json:"isVideo"`
+	Timestamp int64  `json:"timestamp"` // milliseconds
+	IsRinging bool   `json:"isRinging"`
+}
+
 // apiThreadReadEvent is the chat being read up to Timestamp, here or on another device (the
 // "threadRead" event), to remove notifications seen elsewhere.
 type apiThreadReadEvent struct {

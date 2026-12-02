@@ -124,17 +124,21 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// (without loading anything) when the app isn't logged in.
     @discardableResult
     func start(showWindow: Bool) async -> Bool {
-        guard !DemoMode.isOn else { return false }
+        guard !DemoMode.isOn, !showWindow || !CallManager.shared.blocksWebNavigation else { return false }
+        let session = self.session
         if sessionSetup == nil {
             sessionSetup = Task { await setUpSession() }
         }
-        guard await sessionSetup?.value == true else {
+        let ready = await sessionSetup?.value == true
+        guard session == self.session else { return false }
+        guard ready else {
             sessionSetup = nil
             return false
         }
         if !hasLoaded {
             await withCheckedContinuation { loadWaiters.append($0) }
         }
+        guard session == self.session, hasLoaded, !showWindow || !CallManager.shared.blocksWebNavigation else { return false }
         if showWindow, let contentView = window?.contentView {
             webView.removeFromSuperview()
             webView.alphaValue = 1
@@ -204,8 +208,12 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         isBusy = false
         let waiting = busyWaiters
         busyWaiters = []
-        waiting.forEach { $0.resume(throwing: CancellationError()) }
+        waiting.forEach { $0.continuation.resume(throwing: CancellationError()) }
+        let loading = loadWaiters
+        loadWaiters.removeAll()
         hasLoaded = false
+        loading.forEach { $0.resume() }
+        CallManager.shared.endSession()
         webView.load(URLRequest(url: URL(string: "about:blank")!))
         if deletingData {
             await deleteData()
@@ -288,38 +296,60 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     // MARK: - Exclusive use
 
     private var isBusy = false
-    private var busyWaiters: [CheckedContinuation<Void, Error>] = []
+    private var busyWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
     /// Counts the sessions ended (endSession): work from an earlier one no longer holds the page.
     private var session = 0
 
     /// Runs `body` while no other importer is driving the page (they navigate it). Throws if
     /// the session ends while waiting. Afterwards, if no other work waits, the page closes the
     /// chat it opened (`park`), unless `parks` is false (a call's popup needs its chat).
-    func withExclusiveAccess<T>(parks: Bool = true, _ body: () async throws -> T) async throws -> T {
-        if isBusy {
-            try await withCheckedThrowingContinuation { busyWaiters.append($0) }
-        }
+    func withExclusiveAccess<T>(parks: Bool = true, prioritizing: Bool = false,
+                                _ body: () async throws -> T) async throws -> T {
         let session = self.session
-        isBusy = true
-        defer {
-            if session == self.session {
-                if busyWaiters.isEmpty {
-                    isBusy = false
-                } else {
-                    busyWaiters.removeFirst().resume()
+        if isBusy || CallManager.shared.blocksWebNavigation {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    let waiter = (id, continuation)
+                    if prioritizing { busyWaiters.insert(waiter, at: 0) } else { busyWaiters.append(waiter) }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    guard let self, let index = self.busyWaiters.firstIndex(where: { $0.id == id }) else { return }
+                    self.busyWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
                 }
             }
         }
+        guard session == self.session else { throw CancellationError() }
+        isBusy = true
+        defer {
+            if session == self.session {
+                isBusy = false
+                advanceWebQueue()
+            }
+        }
+        try Task.checkCancellation()
         let result: Result<T, Error>
         do {
             result = .success(try await body())
         } catch {
             result = .failure(error)
         }
-        if parks, session == self.session, busyWaiters.isEmpty {
+        if parks, session == self.session, busyWaiters.isEmpty, !CallManager.shared.blocksWebNavigation {
             await park()
         }
         return try result.get()
+    }
+
+    func callStateChanged() {
+        advanceWebQueue()
+    }
+
+    private func advanceWebQueue() {
+        guard !isBusy, !CallManager.shared.blocksWebNavigation, !busyWaiters.isEmpty else { return }
+        isBusy = true
+        busyWaiters.removeFirst().continuation.resume()
     }
 
     /// The web app reads new messages in the chat it has open (telling it that it's hidden
@@ -337,6 +367,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// `fresh`: if the page is already there, it's loaded again (a chat scrolled through by an
     /// earlier reader can stop loading older messages).
     func navigate(toPath path: String, fresh: Bool = false) async {
+        guard !CallManager.shared.blocksWebNavigation else { return }
         if path.contains("/requests/t/") {
             await openRequest(path, fresh: fresh)
             return
@@ -444,6 +475,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
 
     /// Loads Messenger again (after a script got stuck), waiting until it's loaded.
     func reloadPage() async {
+        guard !CallManager.shared.blocksWebNavigation else { return }
         hasLoaded = false
         webView.load(URLRequest(url: Self.messagesURL))
         await withCheckedContinuation { loadWaiters.append($0) }
@@ -531,6 +563,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let expected = isRestartingProcess
         isRestartingProcess = false
+        CallManager.shared.webPageDidTerminate()
         guard sessionSetup != nil else { return }
         if !expected {
             CoreBridge.shared.log("WebSync: the page's process ended; loading it again")
