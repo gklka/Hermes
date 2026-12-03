@@ -72,7 +72,9 @@ extension ChatViewController {
     func alignGradients() {
         guard let threadID else { return }
         let conversation = store.conversation(threadID)
-        guard (conversation?.bubbleColors?.count ?? 0) > 1 || (conversation?.bubbleColorsDark?.count ?? 0) > 1 else { return }
+        let gradient = { (colors: [String]?) in Set(colors ?? []).count > 1 }
+        guard gradient(conversation?.bubbleColors) || gradient(conversation?.bubbleColorsDark)
+            || gradient(conversation?.theme?.light.incomingColors) || gradient(conversation?.theme?.dark.incomingColors) else { return }
         for (_, cell) in visibleCells(MessageCellView.self) {
             cell.alignGradient(to: scrollView.contentView)
         }

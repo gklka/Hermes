@@ -28,6 +28,11 @@ final class ChatViewController: NSViewController {
 
     let store = ChatStore.shared
     let scrollView = NSScrollView()
+    /// The chat theme's background, behind the messages.
+    let backgroundView = ChatBackgroundView()
+    /// Theme colors are resolved per appearance when rows are configured: a light/dark switch
+    /// reloads them.
+    private var appearanceObservation: NSKeyValueObservation?
     let tableView = ChatTableView()
     let compose = ComposeView()
     /// In place of the compose bar in a message request (+Requests).
@@ -204,11 +209,16 @@ final class ChatViewController: NSViewController {
         emptyLabel.textColor = .tertiaryLabelColor
 
         // The compose bar is a split view accessory (see composeAccessory); messages scroll under it.
-        for view in [scrollView, animationOverlay, emptyLabel, progressLine] as [NSView] {
+        // The theme background first, so everything else is on top of it.
+        for view in [backgroundView, scrollView, animationOverlay, emptyLabel, progressLine] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         NSLayoutConstraint.activate([
+            backgroundView.topAnchor.constraint(equalTo: root.topAnchor),
+            backgroundView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            backgroundView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            backgroundView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             // On the toolbar's bottom edge.
             progressLine.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
             progressLine.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -230,6 +240,14 @@ final class ChatViewController: NSViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // AppKit changes the appearance on the main thread.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.threadID != nil else { return }
+                self.updateComposeTheme()
+                self.reload()
+            }
+        }
         store.changes
             .sink { [weak self] change in self?.storeChanged(change) }
             .store(in: &cancellables)
@@ -308,6 +326,8 @@ final class ChatViewController: NSViewController {
                 || conversation?.isGroup != old?.isGroup
                 || conversation?.isEncrypted != old?.isEncrypted
                 || conversation?.bubbleColors != old?.bubbleColors
+                || conversation?.bubbleColorsDark != old?.bubbleColorsDark
+                || conversation?.theme != old?.theme
                 || conversation?.quickEmoji != old?.quickEmoji
                 || conversation?.requestList != old?.requestList
             if changed {
@@ -447,6 +467,7 @@ final class ChatViewController: NSViewController {
     /// The compose button shows the chat's quick reaction, tinted with its theme color (a
     /// gradient's lower color, which is the one next to the compose bar).
     private func updateComposeTheme() {
+        backgroundView.configure(theme: lastConversation?.theme, threadID: threadID)
         compose.setQuickReaction(lastConversation?.quickEmoji, tint: BubbleColors.theme(lastConversation?.bubbleColors, dark: lastConversation?.bubbleColorsDark).last)
         updateMentionCandidates()
         updateRequestBar()
@@ -670,6 +691,12 @@ final class ChatViewController: NSViewController {
         let both = BubbleColors.pair(conversation.bubbleColors, conversation.bubbleColorsDark)
         layout.outgoingColors = both.light
         layout.outgoingColorsDark = both.dark
+        if let theme = conversation.theme {
+            layout.incomingColors = BubbleColors.colors(theme.light.incomingColors)
+            layout.incomingColorsDark = BubbleColors.colors(theme.dark.incomingColors)
+            layout.incomingTextColor = theme.light.incomingTextColor.flatMap { BubbleColors.color($0) }
+            layout.incomingTextColorDark = theme.dark.incomingTextColor.flatMap { BubbleColors.color($0) }
+        }
         layout.showsEditHistory = expandedEdits.contains(message.id)
         if conversation.isGroup && !message.isFromMe {
             let participant = store.participant(message.senderID, in: conversation.id)

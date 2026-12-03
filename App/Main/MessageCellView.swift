@@ -38,6 +38,12 @@ final class MessageCellView: NSTableCellView {
         var outgoingColors: [NSColor] = []
         /// The same, the dark variant's colors.
         var outgoingColorsDark: [NSColor] = []
+        /// The theme's incoming bubble colors and text color, per variant; empty / nil for the
+        /// default incoming gray.
+        var incomingColors: [NSColor] = []
+        var incomingColorsDark: [NSColor] = []
+        var incomingTextColor: NSColor?
+        var incomingTextColorDark: NSColor?
         /// Earlier versions of an edited message are shown.
         var showsEditHistory = false
     }
@@ -457,19 +463,33 @@ final class MessageCellView: NSTableCellView {
         bubble.isHidden = text.isEmpty || (preview != nil && LinkPreviews.isOnlyLink(text))
         configureLinkPreview(preview, message: message, maxWidth: layout.maxWidth)
 
-        let onTheme = outgoing && !jumbo && !message.isUnsent
-        bubble.color = jumbo || message.isUnsent ? .clear : (outgoing ? outgoingColors.first ?? BubbleColors.outgoing : BubbleColors.incoming)
-        bubble.gradientColors = onTheme && outgoingColors.count > 1 ? outgoingColors : nil
+        let onTheme = !jumbo && !message.isUnsent
+        // The theme's incoming bubbles (on a themed background); one color when every stop is
+        // the same.
+        let incomingStops = BubbleColors.variant(layout.incomingColors, dark: layout.incomingColorsDark)
+        let incomingColors = Set(incomingStops).count > 1 ? incomingStops : Array(incomingStops.prefix(1))
+        let themedIncoming = !outgoing && onTheme && !incomingColors.isEmpty
+        let bubbleColors = outgoing ? outgoingColors : incomingColors
+        bubble.color = !onTheme ? .clear : (outgoing ? outgoingColors.first ?? BubbleColors.outgoing : incomingColors.first ?? BubbleColors.incoming)
+        bubble.gradientColors = onTheme && bubbleColors.count > 1 ? bubbleColors : nil
         bubble.layer?.borderWidth = message.isUnsent ? 1 : 0
         bubble.layer?.borderColor = NSColor.separatorColor.cgColor
 
         let font = jumbo ? NSFont.systemFont(ofSize: 44) : BubbleMetrics.font
-        let bubbleTextColor: NSColor = outgoing && !jumbo
-            ? BubbleColors.contrastingText(on: bubble.color)
-            : .labelColor
+        let darkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let themeIncomingText = darkMode ? (layout.incomingTextColorDark ?? layout.incomingTextColor) : layout.incomingTextColor
+        let bubbleTextColor: NSColor
+        if outgoing && !jumbo {
+            bubbleTextColor = BubbleColors.contrastingText(on: bubble.color)
+        } else if themedIncoming {
+            bubbleTextColor = themeIncomingText ?? BubbleColors.contrastingText(on: bubble.color)
+        } else {
+            bubbleTextColor = .labelColor
+        }
         let color: NSColor = message.isUnsent ? .secondaryLabelColor : bubbleTextColor
-        // Links follow the bubble text contrast (some themes use light outgoing bubbles).
-        let linkColor: NSColor = outgoing && !jumbo ? color : .linkColor
+        // Links follow the bubble text contrast (some themes use light outgoing bubbles, and
+        // themed incoming ones can be dark).
+        let linkColor: NSColor = (outgoing && !jumbo) || themedIncoming ? color : .linkColor
         textView.linkTextAttributes = [
             .foregroundColor: linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,

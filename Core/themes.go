@@ -116,37 +116,43 @@ func (c *Core) setWebThreadTheme(threadID string, light, dark []string, emoji st
 	}
 	// No catalog answer (the encrypted chats the rows don't cover). The web app paints these
 	// chats' bubbles flat, in the gradient's last stop: a known catalog gradient ending in the
-	// sampled color is the chat's theme.
-	if catLight, catDark, ok := c.gradientEndingIn(light, dark); ok {
-		c.setThreadTheme(threadID, catLight, catDark, emoji)
+	// sampled color is the chat's theme (with its background and incoming colors).
+	if themeID, catLight, catDark, ok := c.gradientEndingIn(light, dark); ok {
+		matchedChanged := c.setOrDelete(kvMatchedTheme+threadID, themeID)
+		if !c.setThreadTheme(threadID, catLight, catDark, emoji) && matchedChanged {
+			c.emitThread(threadID)
+		}
 		return
 	}
 	// Otherwise the samples are what the web app rendered in each appearance.
-	c.setThreadTheme(threadID, light, dark, emoji)
+	matchedChanged := c.setOrDelete(kvMatchedTheme+threadID, "")
+	if !c.setThreadTheme(threadID, light, dark, emoji) && matchedChanged {
+		c.emitThread(threadID)
+	}
 }
 
 // gradientEndingIn finds a cached catalog gradient whose last stop is the single color the web
-// app showed (in the light variant, or else in the dark one).
-func (c *Core) gradientEndingIn(light, dark []string) (catLight, catDark []string, ok bool) {
+// app showed (in the light variant, or else in the dark one), and its theme ID.
+func (c *Core) gradientEndingIn(light, dark []string) (themeID string, catLight, catDark []string, ok bool) {
 	if len(light) != 1 && len(dark) != 1 {
-		return nil, nil, false
+		return "", nil, nil, false
 	}
 	matches := func(stops, sample []string) bool {
 		return len(stops) >= 2 && len(sample) == 1 && stops[len(stops)-1] == sample[0]
 	}
-	for _, value := range c.store.ValuesWithPrefix(kvThemeColors) {
-		if value == "default" {
+	for _, kv := range c.store.KVWithPrefix(kvThemeColors) {
+		if kv[1] == "default" {
 			continue
 		}
-		cl, cd := splitColorsKV(value)
+		cl, cd := splitColorsKV(kv[1])
 		if len(cd) == 0 {
 			cd = cl
 		}
 		if matches(cl, light) || matches(cd, dark) {
-			return cl, cd, true
+			return strings.TrimPrefix(kv[0], kvThemeColors), cl, cd, true
 		}
 	}
-	return nil, nil, false
+	return "", nil, nil, false
 }
 
 // themeColors returns catalog colors as "#rrggbb" for the light and the dark variant: one for
@@ -157,7 +163,8 @@ func (c *Core) themeColors(ctx context.Context, themeID int64) (light, dark []st
 		return nil, nil, nil
 	}
 	cacheKey := kvThemeColors + id64(themeID)
-	if cached := c.store.Get(cacheKey); cached != "" {
+	// Themes cached before backgrounds were kept have no extras yet: fetched again.
+	if cached := c.store.Get(cacheKey); cached == "default" || (cached != "" && c.store.Get(kvThemeExtras+id64(themeID)) != "") {
 		if cached == "default" {
 			return nil, nil, nil
 		}
@@ -178,14 +185,8 @@ func (c *Core) themeColors(ctx context.Context, themeID int64) (light, dark []st
 	var parsed struct {
 		Data struct {
 			Theme *struct {
-				FallbackColor     string   `json:"fallback_color"`
-				GradientColors    []string `json:"gradient_colors"`
-				ComposerTintColor *string  `json:"composer_tint_color"`
-				AlternativeThemes []struct {
-					AppColorMode   string   `json:"app_color_mode"`
-					FallbackColor  string   `json:"fallback_color"`
-					GradientColors []string `json:"gradient_colors"`
-				} `json:"alternative_themes"`
+				catalogVariant
+				AlternativeThemes []catalogVariant `json:"alternative_themes"`
 			} `json:"messenger_thread_theme"`
 		} `json:"data"`
 	}
@@ -196,26 +197,19 @@ func (c *Core) themeColors(ctx context.Context, themeID int64) (light, dark []st
 	if theme == nil {
 		return nil, nil, fmt.Errorf("theme %d not in the response: %.200s", themeID, body)
 	}
-	for _, value := range theme.GradientColors {
-		if color, ok := argbToHex(value); ok {
-			light = append(light, color)
-		}
-	}
-	for _, alt := range theme.AlternativeThemes {
-		if alt.AppColorMode != "DARK" {
-			continue
-		}
-		for _, value := range alt.GradientColors {
-			if color, ok := argbToHex(value); ok {
-				dark = append(dark, color)
+	light = hexColors(theme.GradientColors)
+	darkVariant := &theme.catalogVariant
+	for i := range theme.AlternativeThemes {
+		if theme.AlternativeThemes[i].AppColorMode == "DARK" {
+			darkVariant = &theme.AlternativeThemes[i]
+			dark = hexColors(darkVariant.GradientColors)
+			if len(dark) == 0 {
+				if color, ok := argbToHex(darkVariant.FallbackColor); ok {
+					dark = []string{color}
+				}
 			}
+			break
 		}
-		if len(dark) == 0 {
-			if color, ok := argbToHex(alt.FallbackColor); ok {
-				dark = []string{color}
-			}
-		}
-		break
 	}
 	// "Classic" (the plain default theme) is all nulls with the default blue as its fallback:
 	// the chat has no custom colors, and the app renders Messenger's default blue.
@@ -235,8 +229,95 @@ func (c *Core) themeColors(ctx context.Context, themeID int64) (light, dark []st
 	if len(dark) == 0 {
 		dark = light
 	}
+	extras := apiTheme{Light: theme.catalogVariant.extras(), Dark: darkVariant.extras()}
+	if data, err := json.Marshal(extras); err == nil {
+		c.store.Set(kvThemeExtras+id64(themeID), string(data))
+	}
 	c.store.Set(cacheKey, joinColorsKV(light, dark))
+	// The chats with this theme get its background and incoming colors now.
+	c.emitThreadsWithTheme(id64(themeID))
 	return light, dark, nil
+}
+
+// catalogVariant is one appearance of a theme in the catalog's response (the theme itself is
+// the light one; its alternative_themes hold the dark one).
+type catalogVariant struct {
+	AppColorMode      string   `json:"app_color_mode"`
+	FallbackColor     string   `json:"fallback_color"`
+	GradientColors    []string `json:"gradient_colors"`
+	ComposerTintColor *string  `json:"composer_tint_color"`
+	BackgroundAsset   *struct {
+		ID    string `json:"id"`
+		Image struct {
+			URI string `json:"uri"`
+		} `json:"image"`
+	} `json:"background_asset"`
+	BackgroundGradientColors     []string `json:"background_gradient_colors"`
+	InboundMessageGradientColors []string `json:"inbound_message_gradient_colors"`
+	InboundMessageTextColor      *string  `json:"inbound_message_text_color"`
+}
+
+// extras is what the app shows besides the outgoing bubbles: the chat's background and the
+// incoming bubbles' colors.
+func (v *catalogVariant) extras() apiThemeVariant {
+	var extras apiThemeVariant
+	if asset := v.BackgroundAsset; asset != nil && asset.ID != "" && asset.Image.URI != "" {
+		extras.BackgroundID = asset.ID
+		extras.BackgroundURL = asset.Image.URI
+	}
+	extras.BackgroundColors = hexColors(v.BackgroundGradientColors)
+	extras.IncomingColors = hexColors(v.InboundMessageGradientColors)
+	if v.InboundMessageTextColor != nil {
+		if color, ok := argbToHex(*v.InboundMessageTextColor); ok {
+			extras.IncomingTextColor = color
+		}
+	}
+	return extras
+}
+
+// hexColors turns catalog colors ("AARRGGBB") into "#rrggbb", skipping invalid ones.
+func hexColors(values []string) []string {
+	var colors []string
+	for _, value := range values {
+		if color, ok := argbToHex(value); ok {
+			colors = append(colors, color)
+		}
+	}
+	return colors
+}
+
+// themeIDOf is the catalog theme a chat shows: from its thread row, or, for an encrypted chat
+// (no rows), the theme its web colors were matched to.
+func (s *Store) themeIDOf(threadID string) string {
+	if id := s.Get(kvThemeID + threadID); id != "" {
+		return id
+	}
+	return s.Get(kvMatchedTheme + threadID)
+}
+
+// emitThreadsWithTheme sends the chats that show this theme again (their extras changed).
+func (c *Core) emitThreadsWithTheme(themeID string) {
+	for _, prefix := range []string{kvThemeID, kvMatchedTheme} {
+		for _, kv := range c.store.KVWithPrefix(prefix) {
+			if kv[1] == themeID {
+				c.emitThread(strings.TrimPrefix(kv[0], prefix))
+			}
+		}
+	}
+}
+
+// refreshThemeAssets fetches a chat's theme from the catalog again: its background picture's
+// link expired (Meta's CDN links are signed for a few days).
+func (c *Core) refreshThemeAssets(ctx context.Context, threadID string) error {
+	id := c.store.themeIDOf(threadID)
+	themeID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || themeID == 0 {
+		return nil
+	}
+	c.store.Delete(kvThemeColors + id)
+	c.store.Delete(kvThemeExtras + id)
+	_, _, err = c.themeColors(ctx, themeID)
+	return err
 }
 
 // splitColorsKV reads the stored "light,light|dark,dark" pair.
@@ -278,12 +359,13 @@ func argbToHex(value string) (string, bool) {
 var hexColorPattern = regexp.MustCompile(`^#[0-9a-f]{6}$`)
 
 // setThreadTheme stores the chat's custom bubble colors (light and dark variants) and quick
-// reaction emoji (empty: Messenger's default theme / like).
-func (c *Core) setThreadTheme(threadID string, light, dark []string, emoji string) {
+// reaction emoji (empty: Messenger's default theme / like). Reports whether they changed (the
+// chat was sent again then).
+func (c *Core) setThreadTheme(threadID string, light, dark []string, emoji string) bool {
 	for _, color := range append(append([]string{}, light...), dark...) {
 		if !hexColorPattern.MatchString(color) {
 			c.log.Warn().Str("thread_id", threadID).Strs("colors", light).Msg("Ignoring invalid bubble colors")
-			return
+			return false
 		}
 	}
 	if len(emoji) > 64 {
@@ -295,6 +377,7 @@ func (c *Core) setThreadTheme(threadID string, light, dark []string, emoji strin
 	if changed {
 		c.emitThread(threadID)
 	}
+	return changed
 }
 
 // setOrDelete stores a kv value (deleting it when empty) and reports whether it changed.

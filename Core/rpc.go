@@ -144,6 +144,8 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 		return c.createGroupChat(ctx, p.UserIDs)
 	case "threads.resync":
 		return nil, c.resyncThread(p.ThreadID)
+	case "threads.refreshThemeAssets":
+		return nil, c.refreshThemeAssets(ctx, p.ThreadID)
 	case "threads.fetchExtras":
 		go c.fetchThreadExtras(p.ThreadID)
 		return nil, nil

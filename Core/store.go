@@ -174,21 +174,23 @@ const (
 
 // Key prefixes in the kv table, each followed by an ID.
 const (
-	kvThreadMap   = "map:"         // Facebook thread key → the encrypted chat's ID
-	kvWebMap      = "webmap:"      // web app chat ID → user ID (encrypted 1:1 chats)
-	kvWebID       = "webid:"       // user ID → web app chat ID
-	kvWebTheme    = "webtheme:"    // chat → its theme is authoritative from the web app
-	kvThemeID     = "themeid:"     // chat → its current theme's catalog ID
-	kvColors      = "colors:"      // chat → custom bubble colors, comma separated
-	kvEmoji       = "emoji:"       // chat → custom quick reaction
-	kvUnread      = "unread:"      // chat → when it was marked unread here (ms)
-	kvEdits       = "edits:"       // message → its texts before edits (JSON, oldest first)
-	kvThemeColors = "themecolors:" // theme ID → its colors, or "default"
-	kvPollCard    = "pollcard:"    // poll → the message showing it (where it was created)
-	kvPollVoters  = "pollvoters:"  // poll → the newest card its voters were taken from (ms)
-	kvPollQ       = "pollq:"       // poll → its question
-	kvPinned      = "pinned:"      // chat → its pinned messages (JSON, newest pin first)
-	kvListing     = "listing:"     // Marketplace chat → its listing's page on facebook.com
+	kvThreadMap    = "map:"          // Facebook thread key → the encrypted chat's ID
+	kvWebMap       = "webmap:"       // web app chat ID → user ID (encrypted 1:1 chats)
+	kvWebID        = "webid:"        // user ID → web app chat ID
+	kvWebTheme     = "webtheme:"     // chat → its theme is authoritative from the web app
+	kvThemeID      = "themeid:"      // chat → its current theme's catalog ID
+	kvMatchedTheme = "matchedtheme:" // encrypted chat → the catalog theme its web colors matched
+	kvThemeExtras  = "themeextras:"  // theme ID → its background and incoming colors (JSON apiTheme)
+	kvColors       = "colors:"       // chat → custom bubble colors, comma separated
+	kvEmoji        = "emoji:"        // chat → custom quick reaction
+	kvUnread       = "unread:"       // chat → when it was marked unread here (ms)
+	kvEdits        = "edits:"        // message → its texts before edits (JSON, oldest first)
+	kvThemeColors  = "themecolors:"  // theme ID → its colors, or "default"
+	kvPollCard     = "pollcard:"     // poll → the message showing it (where it was created)
+	kvPollVoters   = "pollvoters:"   // poll → the newest card its voters were taken from (ms)
+	kvPollQ        = "pollq:"        // poll → its question
+	kvPinned       = "pinned:"       // chat → its pinned messages (JSON, newest pin first)
+	kvListing      = "listing:"      // Marketplace chat → its listing's page on facebook.com
 )
 
 // pinnedEntry is one pinned message: its ID and when it was pinned (ms).
@@ -278,21 +280,21 @@ func (s *Store) Delete(key string) {
 	_, _ = s.db.Exec(`DELETE FROM kv WHERE key=?`, key)
 }
 
-// ValuesWithPrefix returns the values of every kv key that starts with prefix (by key).
-func (s *Store) ValuesWithPrefix(prefix string) []string {
-	rows, err := s.db.Query(`SELECT value FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key`, len(prefix), prefix)
+// KVWithPrefix returns every kv key that starts with prefix, with its value (by key).
+func (s *Store) KVWithPrefix(prefix string) [][2]string {
+	rows, err := s.db.Query(`SELECT key, value FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key`, len(prefix), prefix)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	var values []string
+	var pairs [][2]string
 	for rows.Next() {
-		var value string
-		if rows.Scan(&value) == nil {
-			values = append(values, value)
+		var key, value string
+		if rows.Scan(&key, &value) == nil {
+			pairs = append(pairs, [2]string{key, value})
 		}
 	}
-	return values
+	return pairs
 }
 
 // MARK: - Contacts
@@ -501,7 +503,7 @@ func (s *Store) DeleteThread(id string) {
 // ForgetThreadSettings drops the chat's theme, quick reaction and "marked unread" (when you
 // delete the chat).
 func (s *Store) ForgetThreadSettings(id string) {
-	for _, prefix := range []string{kvWebTheme, kvThemeID, kvColors, kvEmoji, kvUnread} {
+	for _, prefix := range []string{kvWebTheme, kvThemeID, kvMatchedTheme, kvColors, kvEmoji, kvUnread} {
 		s.Delete(prefix + id)
 	}
 }
@@ -1036,6 +1038,14 @@ func (s *Store) Conversation(t *threadRow, selfID string) apiConversation {
 	}
 	if colors := s.Get(kvColors + t.ID); colors != "" {
 		conv.BubbleColors, conv.BubbleColorsDark = splitColorsKV(colors)
+	}
+	if id := s.themeIDOf(t.ID); id != "" {
+		if extras := s.Get(kvThemeExtras + id); extras != "" {
+			var theme apiTheme
+			if json.Unmarshal([]byte(extras), &theme) == nil {
+				conv.Theme = &theme
+			}
+		}
 	}
 	conv.QuickEmoji = s.Get(kvEmoji + t.ID)
 	conv.PinnedMessageIDs = s.PinnedMessageIDs(t.ID)
