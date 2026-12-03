@@ -39,6 +39,9 @@ final class WebThemeReader {
             struct Theme: Decodable {
                 let colors: [String]
                 let emoji: String
+                /// The incoming bubble and text colors ("" when the page doesn't set them).
+                let incoming: String?
+                let incomingText: String?
                 let gradientDiagnostics: [String]?
             }
             let themes = try await web.withExclusiveAccess {
@@ -74,16 +77,26 @@ final class WebThemeReader {
                 }
             }
             // Which sample is which variant: the forced appearance's, or the web view's own.
-            let dark = themes.otherIsDark ? (themes.other?.colors ?? current.colors) : current.colors
-            let light = themes.otherIsDark ? current.colors : (themes.other?.colors ?? current.colors)
+            let darkTheme = themes.otherIsDark ? (themes.other ?? current) : current
+            let lightTheme = themes.otherIsDark ? current : (themes.other ?? current)
             struct ThemeParams: Encodable {
                 let threadID: String
                 let colorsLight: [String]
                 let colorsDark: [String]
+                let incomingLight: String
+                let incomingDark: String
+                let incomingTextLight: String
+                let incomingTextDark: String
                 let emoji: String
             }
             try await CoreBridge.shared.call(
-                "web.setThreadTheme", ThemeParams(threadID: threadID, colorsLight: light, colorsDark: dark, emoji: current.emoji)
+                "web.setThreadTheme",
+                ThemeParams(
+                    threadID: threadID, colorsLight: lightTheme.colors, colorsDark: darkTheme.colors,
+                    incomingLight: lightTheme.incoming ?? "", incomingDark: darkTheme.incoming ?? "",
+                    incomingTextLight: lightTheme.incomingText ?? "", incomingTextDark: darkTheme.incomingText ?? "",
+                    emoji: current.emoji
+                )
             )
         } catch {
             CoreBridge.shared.log("WebThemeReader: \(threadID) \(error)")
@@ -130,6 +143,14 @@ final class WebThemeReader {
           const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
           if (!alpha) return null;
           return '#' + [red, green, blue].map(n => n.toString(16).padStart(2, '0')).join('');
+        };
+        // The theme's incoming bubble and text colors, as the web app sets them on the chat.
+        const incomingTheme = () => {
+          const style = getComputedStyle(bubbles[0]);
+          return {
+            incoming: toHex(style.getPropertyValue('--chat-incoming-message-bubble-background-color').trim()) || '',
+            incomingText: toHex(style.getPropertyValue('--chat-incoming-message-text-color').trim()) || ''
+          };
         };
         const gradientColors = value => {
           const colors = [];
@@ -223,7 +244,7 @@ final class WebThemeReader {
             if (new Set(stops).size < 2) continue;
             const direction = gradient.match(/linear-gradient\(\s*([^,]+)/i)?.[1].trim().toLowerCase();
             if (direction === 'to top' || /^0(?:deg)?$/.test(direction || '')) stops = stops.reverse();
-            if (stops.length > 1) return JSON.stringify({ colors: stops, emoji, gradientDiagnostics });
+            if (stops.length > 1) return JSON.stringify({ colors: stops, emoji, ...incomingTheme(), gradientDiagnostics });
         }
         // No bubble gradient: the web app paints gradient themes as solid interpolated colors,
         // one per bubble. Sample the bubbles' colors — across the conversation's top and bottom
@@ -274,7 +295,8 @@ final class WebThemeReader {
           // custom color.
           if (stops.length === 1 && ['#0099ff', '#0e92eb'].includes(stops[0])) return [];
           return stops;
-        })();        return JSON.stringify({ colors, emoji, gradientDiagnostics });
+        })();
+        return JSON.stringify({ colors, emoji, ...incomingTheme(), gradientDiagnostics });
         """#
     }
 }

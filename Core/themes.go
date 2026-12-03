@@ -96,7 +96,10 @@ func (c *Core) noteTheme(threadID string, themeID int64, emoji string) {
 // sampled wrongly — the catalog's gradient stops win whenever the chat's theme is a gradient
 // there. The default theme is the other exception: the web app renders it as a solid blue,
 // and the app shows its own default blue instead.
-func (c *Core) setWebThreadTheme(threadID string, light, dark []string, emoji string) {
+//
+// `incoming` is the web app's incoming bubble and text colors, kept for a chat with custom
+// colors that no catalog theme is known for (the catalog's are fuller: with the background).
+func (c *Core) setWebThreadTheme(threadID string, light, dark []string, emoji string, incoming apiTheme) {
 	c.store.Set(kvWebTheme+threadID, "1")
 	if id := c.store.Get(kvThemeID + threadID); id != "" {
 		if themeID, err := strconv.ParseInt(id, 10, 64); err == nil {
@@ -118,17 +121,44 @@ func (c *Core) setWebThreadTheme(threadID string, light, dark []string, emoji st
 	// chats' bubbles flat, in the gradient's last stop: a known catalog gradient ending in the
 	// sampled color is the chat's theme (with its background and incoming colors).
 	if themeID, catLight, catDark, ok := c.gradientEndingIn(light, dark); ok {
-		matchedChanged := c.setOrDelete(kvMatchedTheme+threadID, themeID)
-		if !c.setThreadTheme(threadID, catLight, catDark, emoji) && matchedChanged {
+		extrasChanged := c.setOrDelete(kvMatchedTheme+threadID, themeID)
+		extrasChanged = c.setOrDelete(kvWebExtras+threadID, "") || extrasChanged
+		if !c.setThreadTheme(threadID, catLight, catDark, emoji) && extrasChanged {
 			c.emitThread(threadID)
 		}
 		return
 	}
-	// Otherwise the samples are what the web app rendered in each appearance.
-	matchedChanged := c.setOrDelete(kvMatchedTheme+threadID, "")
-	if !c.setThreadTheme(threadID, light, dark, emoji) && matchedChanged {
+	// Otherwise the samples are what the web app rendered in each appearance, with its
+	// incoming colors when the chat has a custom theme (the default's are the app's own gray).
+	for _, variant := range []*apiThemeVariant{&incoming.Light, &incoming.Dark} {
+		if len(variant.IncomingColors) > 0 && !hexColorPattern.MatchString(variant.IncomingColors[0]) {
+			variant.IncomingColors = nil
+		}
+		if !hexColorPattern.MatchString(variant.IncomingTextColor) {
+			variant.IncomingTextColor = ""
+		}
+	}
+	webExtras := ""
+	if len(light) > 0 || len(dark) > 0 {
+		if len(incoming.Light.IncomingColors) > 0 || len(incoming.Dark.IncomingColors) > 0 {
+			if data, err := json.Marshal(incoming); err == nil {
+				webExtras = string(data)
+			}
+		}
+	}
+	extrasChanged := c.setOrDelete(kvMatchedTheme+threadID, "")
+	extrasChanged = c.setOrDelete(kvWebExtras+threadID, webExtras) || extrasChanged
+	if !c.setThreadTheme(threadID, light, dark, emoji) && extrasChanged {
 		c.emitThread(threadID)
 	}
+}
+
+// nonEmpty is a one-color list, or nil for "".
+func nonEmpty(color string) []string {
+	if color == "" {
+		return nil
+	}
+	return []string{color}
 }
 
 // gradientEndingIn finds a cached catalog gradient whose last stop is the single color the web

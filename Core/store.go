@@ -181,6 +181,7 @@ const (
 	kvThemeID      = "themeid:"      // chat → its current theme's catalog ID
 	kvMatchedTheme = "matchedtheme:" // encrypted chat → the catalog theme its web colors matched
 	kvThemeExtras  = "themeextras:"  // theme ID → its background and incoming colors (JSON apiTheme)
+	kvWebExtras    = "webextras:"    // chat → the web app's incoming colors, when no catalog theme is known (JSON apiTheme)
 	kvColors       = "colors:"       // chat → custom bubble colors, comma separated
 	kvEmoji        = "emoji:"        // chat → custom quick reaction
 	kvUnread       = "unread:"       // chat → when it was marked unread here (ms)
@@ -503,7 +504,7 @@ func (s *Store) DeleteThread(id string) {
 // ForgetThreadSettings drops the chat's theme, quick reaction and "marked unread" (when you
 // delete the chat).
 func (s *Store) ForgetThreadSettings(id string) {
-	for _, prefix := range []string{kvWebTheme, kvThemeID, kvMatchedTheme, kvColors, kvEmoji, kvUnread} {
+	for _, prefix := range []string{kvWebTheme, kvThemeID, kvMatchedTheme, kvWebExtras, kvColors, kvEmoji, kvUnread} {
 		s.Delete(prefix + id)
 	}
 }
@@ -1039,12 +1040,18 @@ func (s *Store) Conversation(t *threadRow, selfID string) apiConversation {
 	if colors := s.Get(kvColors + t.ID); colors != "" {
 		conv.BubbleColors, conv.BubbleColorsDark = splitColorsKV(colors)
 	}
+	extras := ""
 	if id := s.themeIDOf(t.ID); id != "" {
-		if extras := s.Get(kvThemeExtras + id); extras != "" {
-			var theme apiTheme
-			if json.Unmarshal([]byte(extras), &theme) == nil {
-				conv.Theme = &theme
-			}
+		extras = s.Get(kvThemeExtras + id)
+	}
+	if extras == "" {
+		// An encrypted chat whose theme isn't in the catalog cache: what the web app showed.
+		extras = s.Get(kvWebExtras + t.ID)
+	}
+	if extras != "" {
+		var theme apiTheme
+		if json.Unmarshal([]byte(extras), &theme) == nil {
+			conv.Theme = &theme
 		}
 	}
 	conv.QuickEmoji = s.Get(kvEmoji + t.ID)
