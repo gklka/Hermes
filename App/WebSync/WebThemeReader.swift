@@ -54,12 +54,14 @@ final class WebThemeReader {
                 guard let current, !current.colors.isEmpty else { return (nil, nil, false) }
                 // The other appearance's variant: the web view is forced into it, given a
                 // moment to re-render, and read again.
-                let isDark = web.webView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                let original = web.webView.appearance
-                web.webView.appearance = isDark ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua)
+                // (The page can be released meanwhile when Messenger Web loads on demand.)
+                guard let page = web.webView else { return (current, nil, false) }
+                let isDark = page.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                let original = page.appearance
+                page.appearance = isDark ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua)
                 try? await Task.sleep(for: .seconds(2.5))
                 let other = try? await web.evaluate(Self.readScript(path: path), as: Theme?.self)
-                web.webView.appearance = original
+                page.appearance = original
                 return (current, other ?? nil, !isDark)
             }
             guard let current = themes.current else {

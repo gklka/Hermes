@@ -31,6 +31,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
     private var index = 0
     /// The item ← / → is heading to while it loads.
     private var pendingIndex: Int?
+    private var session: UUID?
     private var loader: ItemLoader?
     private var sourceProvider: SourceProvider?
     private var window: ViewerWindow?
@@ -46,9 +47,12 @@ final class MediaViewer: NSObject, NSWindowDelegate {
 
     /// Shows `first` (item `index` of `count`); the others are loaded with `load` when ← / →
     /// reach them.
-    func show(_ first: Item, at index: Int, count: Int, over parent: NSWindow?,
+    func show(_ first: Item, at index: Int, count: Int, session: UUID, over parent: NSWindow?,
               load: @escaping ItemLoader, source: @escaping SourceProvider) {
         guard count > 0, (0..<count).contains(index) else { return }
+        let screen = parent?.screen ?? NSScreen.main
+        let frame = Self.windowFrame(for: first, on: screen)
+        guard let preview = QLPreviewView(frame: NSRect(origin: .zero, size: frame.size), style: .normal) else { return }
         // Replace whatever was showing.
         window?.orderOut(nil)
         previewView?.close()
@@ -57,12 +61,11 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         items[index] = first
         self.index = index
         pendingIndex = nil
+        self.session = session
         loader = load
         sourceProvider = source
         isClosing = false
 
-        let screen = parent?.screen ?? NSScreen.main
-        let frame = Self.windowFrame(for: first, on: screen)
         let window = ViewerWindow(
             contentRect: frame,
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -82,7 +85,6 @@ final class MediaViewer: NSObject, NSWindowDelegate {
             return true
         }
 
-        guard let preview = QLPreviewView(frame: NSRect(origin: .zero, size: frame.size), style: .normal) else { return }
         preview.autoresizingMask = [.width, .height]
         preview.autostarts = true
         preview.shouldCloseWithWindow = false
@@ -129,8 +131,8 @@ final class MediaViewer: NSObject, NSWindowDelegate {
     }
 
     /// Swaps an item's file (the full-size picture replacing the low-res preview).
-    func replaceItem(at index: Int, with url: URL) {
-        guard items.indices.contains(index), var item = items[index] else { return }
+    func replaceItem(at index: Int, with url: URL, session: UUID) {
+        guard session == self.session, items.indices.contains(index), var item = items[index] else { return }
         item.url = url
         items[index] = item
         if index == self.index, isVisible {
@@ -145,6 +147,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
     func close() {
         guard let window, window.isVisible, !isClosing, let item = items[index] else { return }
         isClosing = true
+        session = nil
         pendingIndex = nil
         let image = sourceProvider?(index)?.image
         let start = Self.pictureRect(for: item, in: window.frame)
@@ -152,11 +155,12 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         let flying = NSImage(contentsOf: item.url) ?? image
         let finish = { [weak self] in
             window.orderOut(nil)
-            self?.previewView?.close()
-            self?.previewView = nil
-            self?.imageView = nil
-            self?.window = nil
-            self?.isClosing = false
+            guard let self, self.window === window else { return }
+            self.previewView?.close()
+            self.previewView = nil
+            self.imageView = nil
+            self.window = nil
+            self.isClosing = false
         }
         guard let flying else {
             NSAnimationContext.runAnimationGroup({ context in
@@ -202,6 +206,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
     /// Goes to the previous or next item (counting from the one still loading, so holding an
     /// arrow key keeps going), skipping items that can't be loaded.
     private func step(by delta: Int) {
+        guard let session, let loader else { return }
         let target = (pendingIndex ?? index) + delta
         guard items.indices.contains(target) else {
             pendingIndex = nil
@@ -214,14 +219,16 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         }
         pendingIndex = target
         Task { @MainActor [weak self] in
-            guard let self, let item = await self.loader?(target) else {
+            guard let self, self.session == session else { return }
+            let item = await loader(target)
+            guard self.session == session, self.items.indices.contains(target) else { return }
+            guard let item else {
                 // Unavailable: on to the next one, if still heading there.
-                guard let self, self.pendingIndex == target, !self.isClosing else { return }
-                self.step(by: delta)
+                if self.pendingIndex == target { self.step(by: delta) }
                 return
             }
             self.items[target] = item
-            guard self.pendingIndex == target, !self.isClosing else { return }
+            guard self.pendingIndex == target else { return }
             self.pendingIndex = nil
             self.show(at: target)
         }
@@ -229,10 +236,12 @@ final class MediaViewer: NSObject, NSWindowDelegate {
 
     /// Loads the neighbors ahead of time, so ← / → switch right away.
     private func preload(around center: Int) {
+        guard let session, let loader else { return }
         for neighbor in [center - 1, center + 1] where items.indices.contains(neighbor) && items[neighbor] == nil {
             Task { @MainActor [weak self] in
-                guard let self, let item = await self.loader?(neighbor), self.items.indices.contains(neighbor),
-                      self.items[neighbor] == nil else { return }
+                guard let self, self.session == session else { return }
+                guard let item = await loader(neighbor), self.session == session,
+                      self.items.indices.contains(neighbor), self.items[neighbor] == nil else { return }
                 self.items[neighbor] = item
             }
         }

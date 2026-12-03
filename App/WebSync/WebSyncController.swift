@@ -7,7 +7,12 @@ import WebKit
 final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindowDelegate {
     static let shared = WebSyncController()
 
-    let webView: WKWebView
+    private(set) var webView: WKWebView?
+    /// Until native incoming call signaling is available, leave the existing listener on by default.
+    static var loadsOnDemand: Bool { UserDefaults.standard.bool(forKey: "WebLoadOnDemand") }
+    private var activeStarts = 0
+    private var idleSince = Date()
+    private var isEndingSession = false
     /// Where the web view lives while its own window is closed. WebKit pauses lazy loading and
     /// animation frames for pages that aren't in a visible window, so it's kept (invisibly) in
     /// the main window instead of an offscreen one.
@@ -43,7 +48,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     })();
     """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
 
-    private init() {
+    private func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.storeID)
         if UserDefaults.standard.bool(forKey: "WebNetLog") {
@@ -52,11 +57,15 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         config.userContentController.addUserScript(Self.neverReadScript)
         CallManager.install(in: config)
         WebCapture.install(in: config)
-        webView = InvisibleWhenTransparentWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 800), configuration: config)
-        webView.isInspectable = WebCapture.isEnabled
+        let page = InvisibleWhenTransparentWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 800), configuration: config)
+        page.isInspectable = WebCapture.isEnabled
         // Calls open in popups, shown in call windows.
-        webView.uiDelegate = CallManager.shared
+        page.uiDelegate = CallManager.shared
+        page.navigationDelegate = self
+        return page
+    }
 
+    private init() {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -68,7 +77,11 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         window.contentView = NSView()
         super.init(window: window)
         window.delegate = self
-        webView.navigationDelegate = self
+        if Self.loadsOnDemand {
+            idleTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.releaseIfIdle() }
+            }
+        }
         memoryTimer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -80,7 +93,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// Keeps the web view rendering inside a visible window without showing it.
     func embedInvisibly(in host: NSView) {
         invisibleHost = host
-        guard window?.isVisible != true else { return }
+        guard window?.isVisible != true, !isAwayForLiveResize, let webView else { return }
         webView.removeFromSuperview()
         webView.alphaValue = 0
         // A fixed desktop size keeps Messenger's full two-column layout regardless of the host.
@@ -94,7 +107,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// step of a window resize with the page's rendering process (Core Animation fences), which
     /// made resizing lag. It comes back when the resize ends.
     func leaveWindowForLiveResize() {
-        guard window?.isVisible != true, let host = invisibleHost, webView.superview === host else { return }
+        guard window?.isVisible != true, let host = invisibleHost, let webView, webView.superview === host else { return }
         isAwayForLiveResize = true
         webView.removeFromSuperview()
     }
@@ -124,17 +137,32 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// (without loading anything) when the app isn't logged in.
     @discardableResult
     func start(showWindow: Bool) async -> Bool {
-        guard !DemoMode.isOn else { return false }
-        if sessionSetup == nil {
-            sessionSetup = Task { await setUpSession() }
+        guard !DemoMode.isOn, !isEndingSession else { return false }
+        activeStarts += 1
+        defer {
+            activeStarts -= 1
+            idleSince = Date()
         }
-        guard await sessionSetup?.value == true else {
+        let session = self.session
+        if webView == nil {
+            webView = makeWebView()
+            if let host = invisibleHost { embedInvisibly(in: host) }
+        }
+        guard let webView else { return false }
+        if sessionSetup == nil {
+            sessionSetup = Task { await setUpSession(webView, session: session) }
+        }
+        let ready = await sessionSetup?.value == true
+        guard session == self.session, self.webView === webView else { return false }
+        guard ready else {
             sessionSetup = nil
             return false
         }
         if !hasLoaded {
+            if !webView.isLoading { webView.load(URLRequest(url: Self.messagesURL)) }
             await withCheckedContinuation { loadWaiters.append($0) }
         }
+        guard session == self.session, self.webView === webView, hasLoaded else { return false }
         if showWindow, let contentView = window?.contentView {
             webView.removeFromSuperview()
             webView.alphaValue = 1
@@ -156,30 +184,39 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// The first start's setup (later ones wait for the same one); false if not logged in.
     private var sessionSetup: Task<Bool, Never>?
 
-    private func setUpSession() async -> Bool {
+    private func setUpSession(_ webView: WKWebView, session: Int) async -> Bool {
+        func current() -> Bool { session == self.session && self.webView === webView && !Task.isCancelled }
+        guard current() else { return false }
         // Identify as what this really is (Safari's engine). Pretending to be Chrome makes
         // Messenger serve Chrome-only code, which breaks the encrypted chat restore.
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
         await resetDataIfNeeded()
+        guard current() else { return false }
+        let controller = webView.configuration.userContentController
+        controller.removeAllContentRuleLists()
         do {
             if let rules = try await WKContentRuleListStore.default().compileContentRuleList(
                 forIdentifier: "MessagesPageMedia", encodedContentRuleList: Self.mediaRules
             ) {
-                webView.configuration.userContentController.add(rules)
+                guard current() else { return false }
+                controller.add(rules)
             }
         } catch {
             CoreBridge.shared.log("WebSync: the media rules didn't compile: \(error)")
         }
         guard let cookies = try? await CoreBridge.shared.call("session.cookies", as: [String: String].self),
-              let userID = cookies["c_user"] else { return false }
+              let userID = cookies["c_user"], current() else { return false }
         let store = webView.configuration.websiteDataStore.httpCookieStore
         // What's stored belongs to the account that used the web app last: another account's
         // session and restored chats must not show up in this one.
-        if let previous = await store.allCookies().first(where: { $0.name == "c_user" })?.value, previous != userID {
+        let previous = await store.allCookies().first(where: { $0.name == "c_user" })?.value
+        guard current() else { return false }
+        if let previous, previous != userID {
             CoreBridge.shared.log("WebSync: the web app had another account's data; deleting it")
             await deleteData()
         }
         for (name, value) in cookies {
+            guard current() else { return false }
             let properties: [HTTPCookiePropertyKey: Any] = [
                 .domain: ".facebook.com", .path: "/", .name: name, .value: value,
                 .secure: "TRUE", .expires: Date().addingTimeInterval(365 * 24 * 3600),
@@ -188,6 +225,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
                 await store.setCookie(cookie)
             }
         }
+        guard current() else { return false }
         hasLoaded = false
         webView.load(URLRequest(url: Self.messagesURL))
         return true
@@ -196,7 +234,12 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// The account is gone (logged out, or its session expired): the page is closed, so nothing
     /// reads it any more. `deletingData`: also forget its session and restored chats (logging out).
     func endSession(deletingData: Bool) async {
+        guard !isEndingSession else { return }
+        isEndingSession = true
+        defer { isEndingSession = false }
         close()
+        let setup = sessionSetup
+        setup?.cancel()
         sessionSetup = nil
         // Work for the account (an import reading the page) may never finish now that the page
         // is gone: it no longer holds the page, and work waiting for it is cancelled.
@@ -205,15 +248,16 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         let waiting = busyWaiters
         busyWaiters = []
         waiting.forEach { $0.resume(throwing: CancellationError()) }
-        hasLoaded = false
-        webView.load(URLRequest(url: URL(string: "about:blank")!))
+        releasePage()
+        // Let any in-flight cookie write finish before deleting the account store.
+        _ = await setup?.value
         if deletingData {
             await deleteData()
         }
     }
 
     private func deleteData() async {
-        await webView.configuration.websiteDataStore.removeData(
+        await WKWebsiteDataStore(forIdentifier: Self.storeID).removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast
         )
     }
@@ -296,13 +340,15 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// the session ends while waiting. Afterwards, if no other work waits, the page closes the
     /// chat it opened (`park`), unless `parks` is false (a call's popup needs its chat).
     func withExclusiveAccess<T>(parks: Bool = true, _ body: () async throws -> T) async throws -> T {
+        let session = self.session
         if isBusy {
             try await withCheckedThrowingContinuation { busyWaiters.append($0) }
         }
-        let session = self.session
+        guard session == self.session else { throw CancellationError() }
         isBusy = true
         defer {
             if session == self.session {
+                idleSince = Date()
                 if busyWaiters.isEmpty {
                     isBusy = false
                 } else {
@@ -310,6 +356,8 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
                 }
             }
         }
+        try Task.checkCancellation()
+        guard webView != nil else { throw CancellationError() }
         let result: Result<T, Error>
         do {
             result = .success(try await body())
@@ -327,16 +375,17 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// it shows the "new message" page instead: no chat open. Not while the user is entering
     /// the PIN in its window.
     private func park() async {
-        guard window?.isVisible != true, let path = webView.url?.path,
+        guard window?.isVisible != true, let path = webView?.url?.path,
               path.hasPrefix("/messages/"), !path.hasPrefix(Self.idlePath) else { return }
         await navigate(toPath: Self.idlePath)
-        CoreBridge.shared.log("WebSync: parked at \(webView.url?.path ?? "nil")")
+        CoreBridge.shared.log("WebSync: parked at \(webView?.url?.path ?? "nil")")
     }
 
     /// Opens a path in the web app: client-side if a link to it is on the page, otherwise by loading it.
     /// `fresh`: if the page is already there, it's loaded again (a chat scrolled through by an
     /// earlier reader can stop loading older messages).
     func navigate(toPath path: String, fresh: Bool = false) async {
+        guard let webView else { return }
         if path.contains("/requests/t/") {
             await openRequest(path, fresh: fresh)
             return
@@ -357,6 +406,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         if (try? await evaluate(script, as: Bool.self)) == true {
             return
         }
+        guard self.webView === webView else { return }
         hasLoaded = false
         webView.load(URLRequest(url: URL(string: "https://www.facebook.com\(path)")!))
         await withCheckedContinuation { loadWaiters.append($0) }
@@ -366,11 +416,13 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// address redirects to another chat until the list has loaded it. The request is under
     /// one of the list's tabs (You May Know, Spam: the last ones, tried first).
     private func openRequest(_ path: String, fresh: Bool) async {
+        guard let webView else { return }
         if fresh || webView.url == nil {
             hasLoaded = false
             webView.load(URLRequest(url: URL(string: "https://www.facebook.com/messages/requests/")!))
             await withCheckedContinuation { loadWaiters.append($0) }
         }
+        guard self.webView === webView else { return }
         let script = """
         const sleep = ms => new Promise(r => setTimeout(r, ms));
         const find = () => document.querySelector('a[href="\(path)"]');
@@ -412,12 +464,14 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     }
 
     func load(_ url: URL) {
-        webView.load(URLRequest(url: url))
+        webView?.load(URLRequest(url: url))
     }
 
     /// Runs JavaScript that returns a JSON string and decodes it.
     func evaluate<T: Decodable>(_ script: String, as type: T.Type) async throws -> T {
+        guard let webView else { throw CancellationError() }
         let result = try await webView.callAsyncJavaScript(script, contentWorld: .page)
+        guard self.webView === webView else { throw CancellationError() }
         guard let json = result as? String else { throw CoreBridge.CoreError(message: "Script returned no JSON") }
         return try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
@@ -444,12 +498,41 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
 
     /// Loads Messenger again (after a script got stuck), waiting until it's loaded.
     func reloadPage() async {
+        guard let webView else { return }
         hasLoaded = false
         webView.load(URLRequest(url: Self.messagesURL))
         await withCheckedContinuation { loadWaiters.append($0) }
     }
 
     // MARK: - Memory
+
+    private var idleTimer: Timer?
+
+    private func releaseIfIdle() {
+        guard Self.loadsOnDemand, webView != nil, activeStarts == 0, !isBusy,
+              busyWaiters.isEmpty, window?.isVisible != true, !CallManager.shared.isInCall,
+              Date().timeIntervalSince(idleSince) >= 30 else { return }
+        releasePage()
+    }
+
+    private func releasePage() {
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
+        webView?.stopLoading()
+        webView?.removeFromSuperview()
+        webView?.configuration.userContentController.removeAllScriptMessageHandlers(from: .page)
+        webView = nil
+        sessionSetup = nil
+        isRestartingProcess = false
+        finishLoading(success: false)
+    }
+
+    private func finishLoading(success: Bool) {
+        hasLoaded = success
+        let waiters = loadWaiters
+        loadWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
 
     /// Messenger's web app keeps growing while it stays open: after three days, its page used
     /// 1.5 GB (and a little CPU all the time), from about 750 MB when fresh. Past this, it's
@@ -464,9 +547,9 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     private var isRestartingProcess = false
 
     private func reloadIfTooBig() async {
-        guard sessionSetup != nil, hasLoaded, !isBusy, window?.isVisible != true, !CallManager.shared.isInCall,
+        guard !Self.loadsOnDemand, sessionSetup != nil, hasLoaded, !isBusy, window?.isVisible != true, !CallManager.shared.isInCall,
               Date().timeIntervalSince(lastMemoryReload) > Self.reloadInterval,
-              webView.url?.host == "www.facebook.com",
+              webView?.url?.host == "www.facebook.com",
               let footprint = pageFootprint, footprint > Self.reloadFootprint else { return }
         CoreBridge.shared.log("WebSync: the page uses \(footprint >> 20) MB, loading it again in a new process")
         lastMemoryReload = Date()
@@ -499,7 +582,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
 
     /// WebKit's web content process showing the page, if WebKit says which.
     private var pageProcess: pid_t? {
-        guard webView.responds(to: NSSelectorFromString("_webProcessIdentifier")),
+        guard let webView, webView.responds(to: NSSelectorFromString("_webProcessIdentifier")),
               let pid = webView.value(forKey: "_webProcessIdentifier") as? Int32, pid > 0 else { return nil }
         return pid
     }
@@ -517,18 +600,28 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if !hasLoaded {
-            hasLoaded = true
-            let waiters = loadWaiters
-            loadWaiters = []
-            waiters.forEach { $0.resume() }
-        }
+        guard self.webView === webView else { return }
+        if !hasLoaded { finishLoading(success: true) }
         WebDOMInspector.pageDidLoad(self)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(webView, error: error)
+    }
+
+    private func navigationFailed(_ webView: WKWebView, error: Error) {
+        guard self.webView === webView, (error as NSError).code != NSURLErrorCancelled else { return }
+        finishLoading(success: false)
     }
 
     /// The page's process ended (`restartPage`, or it crashed or was killed for memory):
     /// Messenger is loaded again in a new one, unless the session has ended.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard self.webView === webView else { return }
         let expected = isRestartingProcess
         isRestartingProcess = false
         guard sessionSetup != nil else { return }

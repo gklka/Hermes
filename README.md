@@ -89,6 +89,17 @@ Requires Xcode 26+ and Go (`brew install go`).
 
 See `HANDOFF.md` for the architecture and the file layout.
 
+### Optional: Load Messenger Web on demand
+
+Hermes keeps Messenger Web running in the background by default for incoming call notifications
+and periodic encrypted-chat discovery. To use less memory at idle, set
+`defaults write <Hermes bundle identifier> WebLoadOnDemand -bool YES`, then restart Hermes
+(replace the bracketed placeholder with your build's bundle identifier). This mode releases the
+idle page while retaining the saved web session, and loads a page again when needed. **Incoming
+calls may not ring while the page is closed.** Use **File → Refresh Encrypted Chat List** to
+refresh manually; the periodic refresh is disabled in this mode. Set the preference to
+`NO` and restart to restore the background listener.
+
 ## Limitations
 
 - Calls depend on Messenger's web app.

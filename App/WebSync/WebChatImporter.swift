@@ -26,6 +26,7 @@ final class WebChatImporter {
     /// to the bottom of the chat list reads more (`loadMore`), as on the web.
     func start() {
         CoreBridge.shared.log("WebChatImporter: start() called")
+        guard !WebSyncController.loadsOnDemand else { return }
         Task { await runOnce() }
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in

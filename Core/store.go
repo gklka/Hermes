@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS kv (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS kv_poll_card_message ON kv (value) WHERE ` + pollCardKeyMatch + `;
 CREATE TABLE IF NOT EXISTS contacts (
 	id         TEXT PRIMARY KEY,
 	name       TEXT NOT NULL DEFAULT '',
@@ -193,6 +194,8 @@ const (
 	kvPinned       = "pinned:"       // chat → its pinned messages (JSON, newest pin first)
 	kvListing      = "listing:"      // Marketplace chat → its listing's page on facebook.com
 )
+
+const pollCardKeyMatch = `key LIKE '` + kvPollCard + `%'`
 
 // pinnedEntry is one pinned message: its ID and when it was pinned (ms).
 type pinnedEntry struct {
@@ -775,6 +778,12 @@ func (s *Store) GetMessage(id string) *messageRow {
 	return m
 }
 
+// messagesByID reads one batch of changed messages for event delivery.
+func (s *Store) messagesByID(ids []string) []*messageRow {
+	placeholders, args := messageIDArgs(ids)
+	return s.queryMessages(`SELECT `+messageColumns+` FROM messages WHERE id IN (`+placeholders+`)`, args...)
+}
+
 // queryMessages runs a query selecting messageColumns.
 func (s *Store) queryMessages(query string, args ...any) []*messageRow {
 	rows, err := s.db.Query(query, args...)
@@ -958,11 +967,7 @@ func (s *Store) Reactions(messageIDs []string) map[string][]apiReaction {
 	if len(messageIDs) == 0 {
 		return out
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
-	args := make([]any, len(messageIDs))
-	for i, id := range messageIDs {
-		args[i] = id
-	}
+	placeholders, args := messageIDArgs(messageIDs)
 	rows, err := s.db.Query(`SELECT message_id, sender_id, emoji, timestamp FROM reactions WHERE message_id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return out
@@ -977,6 +982,14 @@ func (s *Store) Reactions(messageIDs []string) map[string][]apiReaction {
 		}
 	}
 	return out
+}
+
+func messageIDArgs(ids []string) (string, []any) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ","), args
 }
 
 // emojiPresentation adds the emoji variation selector to lone symbols that otherwise render
@@ -1128,8 +1141,8 @@ func (s *Store) APIMessages(rows []*messageRow, selfID string) []apiMessage {
 		ids[i] = m.ID
 	}
 	reactions := s.Reactions(ids)
-	cardMessages := s.pollCardMessages()   // message ID → the poll whose card it is
-	pinned := map[string]map[string]bool{} // thread → its pinned message IDs (cached per thread)
+	cardMessages := s.pollCardMessages(ids) // message ID → the poll whose card it is
+	pinned := map[string]map[string]bool{}  // thread → its pinned message IDs (cached per thread)
 	out := make([]apiMessage, len(rows))
 	for i, m := range rows {
 		out[i] = m.toAPI(selfID, reactions[m.ID])
