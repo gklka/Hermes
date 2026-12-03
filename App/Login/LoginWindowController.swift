@@ -100,7 +100,7 @@ final class LoginWindowController: NSWindowController, WKNavigationDelegate, WKU
     }
 
     /// The installed Safari's user agent: WebKit's own (this is WebKit), as Safari sends it.
-    private static let safariUserAgent: String? = {
+    static let safariUserAgent: String = {
         let info = NSDictionary(contentsOfFile: "/Applications/Safari.app/Contents/Info.plist")
         let version = info?["CFBundleShortVersionString"] as? String ?? "26.0"
         return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(version) Safari/605.1.15"

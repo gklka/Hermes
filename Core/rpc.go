@@ -75,12 +75,15 @@ type requestParams struct {
 	Added        []apiNewPollOption `json:"added"`
 
 	// What the app read from Messenger's web app (the web.* requests).
-	Rows        []webThreadRow `json:"rows"`
-	Messages    []webMessage   `json:"messages"`
-	Reacted     []webReacted   `json:"reacted"`
-	Colors      []string       `json:"colors"`
-	ColorsLight []string       `json:"colorsLight"`
-	ColorsDark  []string       `json:"colorsDark"`
+	WebID             *string        `json:"webID"`
+	ObservedDOMIDs    []string       `json:"observedDOMIDs"`
+	Rows              []webThreadRow `json:"rows"`
+	Messages          []webMessage   `json:"messages"`
+	Reacted           []webReacted   `json:"reacted"`
+	Colors            []string       `json:"colors"`
+	ColorsLight       []string       `json:"colorsLight"`
+	ColorsDark        []string       `json:"colorsDark"`
+	PreserveReadState bool           `json:"preserveReadState"`
 	// The web app's incoming bubble and text colors for the chat ("#rrggbb", "" when unset).
 	IncomingLight     string `json:"incomingLight"`
 	IncomingDark      string `json:"incomingDark"`
@@ -124,7 +127,10 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 	case "web.importThreads":
 		return c.importWebThreads(p.Rows), nil
 	case "web.importMessages":
-		return c.importWebMessages(p.ThreadID, p.Messages), nil
+		if p.WebID != nil && (p.ThreadID == "" || c.resolveVisibleWebThread(*p.WebID) != p.ThreadID) {
+			return nil, errors.New("The visible Messenger chat no longer matches the Hermes chat")
+		}
+		return c.importWebMessages(p.ThreadID, p.Messages, p.PreserveReadState)
 	case "web.importReactions":
 		c.importWebReactionUpdates(p.ThreadID, p.Reacted)
 		return nil, nil
@@ -136,6 +142,19 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 		return nil, nil
 	case "web.threadWebID":
 		return map[string]string{"webID": c.webThreadID(p.ThreadID)}, nil
+	case "web.resolveThread":
+		var threadID string
+		if p.WebID != nil {
+			threadID = c.resolveVisibleWebThread(*p.WebID)
+			if threadID == "" && len(p.ObservedDOMIDs) > 0 {
+				var err error
+				threadID, err = c.bindObservedWebThread(ctx, *p.WebID, p.ObservedDOMIDs)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		return map[string]string{"threadID": threadID}, nil
 	case "web.threadPath":
 		return map[string]string{"path": c.webThreadPath(p.ThreadID)}, nil
 	case "web.oldestEncrypted":

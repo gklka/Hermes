@@ -18,7 +18,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         for controller in open.values { controller.close() }
     }
 
-    private let threadID: String
+    let threadID: String
     private let chat = ChatViewController()
     private var cancellables: Set<AnyCancellable> = []
     private var keyMonitor: Any?

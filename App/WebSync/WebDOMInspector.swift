@@ -102,9 +102,8 @@ enum WebDOMInspector {
                 Task {
                     let output: String
                     do {
-                        guard let page = controller.webView else { return }
-                        let result = try await page.callAsyncJavaScript(script, contentWorld: .page)
-                        output = (result as? String) ?? String(describing: result ?? "null")
+                        let result = try await controller.runJavaScript(script)
+                        output = (result as? String) ?? String(describing: result)
                     } catch {
                         output = "ERROR: \(error)"
                     }
@@ -207,8 +206,7 @@ enum WebDOMInspector {
         return JSON.stringify({ url: location.href, title: document.title, nodes: out });
         """
         do {
-            guard let page = controller.webView else { return }
-            let result = try await page.callAsyncJavaScript(script, contentWorld: .defaultClient)
+            let result = try await controller.runJavaScript(script, in: .defaultClient)
             let url = AppData.folder.appendingPathComponent("webdump.json")
             try (result as? String ?? "null").write(to: url, atomically: true, encoding: .utf8)
             NSLog("WebDOMInspector: wrote \(url.path)")

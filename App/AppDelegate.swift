@@ -264,7 +264,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showWebSync(_ sender: Any?) {
-        Task { await WebSyncController.shared.start(showWindow: true) }
+        let threadID = (NSApp.keyWindow?.windowController as? ChatWindowController)?.threadID
+            ?? mainWindowController?.chatViewController.threadID
+        WebSyncController.shared.showRestore(preferredThreadID: threadID)
+    }
+
+    @objc func cacheEncryptedHistoryInSafari(_ sender: Any?) {
+        guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
+        let alert = NSAlert()
+        alert.messageText = "Cache encrypted Messenger chats in Safari?"
+        alert.informativeText = "Hermes will open a separate Safari window, read eligible Messenger chats from your matching signed-in account, and save the messages locally. This requires Safari Automation permission. You can pause the import from the Activity window."
+        alert.addButton(withTitle: "Start Caching")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        WebHistoryImporter.shared.cacheAll()
+        ActivityWindowController.shared.show()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let importer = WebHistoryImporter.shared
+        guard importer.hasSafariCacheAtQuit else { return .terminateNow }
+        Task {
+            await importer.closeSafariCacheForQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     @objc func toggleActivity(_ sender: Any?) {

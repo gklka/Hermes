@@ -19,5 +19,8 @@
 	     provisioning profile, so a paid team; with a free one, remove it. -->
 	<key>com.apple.developer.usernotifications.communication</key>
 	<true/>
+	<!-- Safari Automation is used for explicitly requested Messenger history imports. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>

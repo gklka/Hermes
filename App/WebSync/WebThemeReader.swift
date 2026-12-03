@@ -32,10 +32,7 @@ final class WebThemeReader {
                 return
             }
             let web = WebSyncController.shared
-            guard await web.start(showWindow: false) else {
-                reading.remove(threadID)
-                return
-            }
+            guard web.isChatShown?(threadID) ?? true else { throw CancellationError() }
             struct Theme: Decodable {
                 let colors: [String]
                 let emoji: String
@@ -44,18 +41,17 @@ final class WebThemeReader {
                 let incomingText: String?
                 let gradientDiagnostics: [String]?
             }
-            let themes = try await web.withExclusiveAccess {
+            let themes = try await web.withExclusiveAccess(shouldStart: { web.isChatShown?(threadID) ?? true }) {
                 () async throws -> (current: Theme?, other: Theme?, otherIsDark: Bool) in
                 // Closed while it waited for the page (clicking through chats): not needed now,
                 // it's read when the chat is opened again.
                 guard web.isChatShown?(threadID) ?? true else { throw CancellationError() }
-                await web.navigate(toPath: path)
+                try await web.navigate(toPath: path)
                 let current = try await web.evaluate(Self.readScript(path: path), as: Theme?.self)
                 guard let current, !current.colors.isEmpty else { return (nil, nil, false) }
                 // The other appearance's variant: the web view is forced into it, given a
                 // moment to re-render, and read again.
-                // (The page can be released meanwhile when Messenger Web loads on demand.)
-                guard let page = web.webView else { return (current, nil, false) }
+                guard let page = web.liveWebView else { return (current, nil, false) }
                 let isDark = page.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 let original = page.appearance
                 page.appearance = isDark ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua)

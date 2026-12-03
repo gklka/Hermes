@@ -32,6 +32,8 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
 
     private let tableView = NSTableView()
     private let emptyLabel = NSTextField(labelWithString: "No Activity")
+    private let cacheButton = NSButton(title: "Pause", target: nil, action: nil)
+    private var cacheBarHeight: NSLayoutConstraint?
     private var rows: [Row] = []
     /// The rows' IDs (Row.id, numbered where one repeats), as the table shows them.
     private var rowIDs: [String] = []
@@ -78,17 +80,32 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
         emptyLabel.alignment = .center
 
         let content = NSView()
-        for view in [scrollView, emptyLabel] as [NSView] {
+        let cacheBar = NSView()
+        cacheButton.bezelStyle = .rounded
+        cacheButton.target = self
+        cacheButton.action = #selector(toggleCache)
+        cacheButton.isHidden = true
+        cacheButton.translatesAutoresizingMaskIntoConstraints = false
+        cacheBar.addSubview(cacheButton)
+        let cacheHeight = cacheBar.heightAnchor.constraint(equalToConstant: 0)
+        cacheBarHeight = cacheHeight
+        for view in [scrollView, emptyLabel, cacheBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: content.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: cacheBar.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             emptyLabel.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
+            cacheBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            cacheBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            cacheBar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            cacheHeight,
+            cacheButton.trailingAnchor.constraint(equalTo: cacheBar.trailingAnchor, constant: -12),
+            cacheButton.centerYAnchor.constraint(equalTo: cacheBar.centerYAnchor),
         ])
         panel.contentView = content
 
@@ -104,13 +121,41 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
         if window?.isVisible == true {
             close()
         } else {
-            showWindow(nil)
-            refresh()
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
-            }
+            show()
         }
+    }
+
+    /// Brings the Activity panel forward without toggling it closed.
+    func show() {
+        showWindow(nil)
+        refresh()
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    @objc func toggleCache() {
+        guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
+        let importer = WebHistoryImporter.shared
+        switch importer.cacheState {
+        case .running: importer.pauseCache()
+        case .paused: importer.resumeCache()
+        case .inactive: return
+        }
+        show()
+    }
+
+    private func updateCacheButton() {
+        let title: String?
+        switch WebHistoryImporter.shared.cacheState {
+        case .inactive: title = nil
+        case .running: title = "Pause Caching"
+        case .paused: title = "Resume Caching"
+        }
+        cacheButton.title = title ?? ""
+        cacheButton.isHidden = title == nil
+        cacheBarHeight?.constant = title == nil ? 0 : 40
     }
 
     @objc private func panelWillClose() {
@@ -124,6 +169,7 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
     /// visible ones are updated in place.
     @objc private func refresh() {
         guard window?.isVisible == true else { return }
+        updateCacheButton()
         let items = WebChatImporter.shared.activityItems + WebHistoryImporter.shared.activityItems
         let oldIDs = rowIDs
         var rows: [Row] = []

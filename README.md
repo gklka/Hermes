@@ -89,6 +89,19 @@ Requires Xcode 26+ and Go (`brew install go`).
 
 See `HANDOFF.md` for the architecture and the file layout.
 
+### Restoring encrypted chat history
+
+Use **File → Restore Encrypted Chats…** to open Messenger’s own PIN restore flow. After
+Messenger unlocks a matching one-to-one chat, scroll through the history or choose **Import
+Visible Messages** to save the messages you can already see in Messenger. This does not
+recover messages that Messenger hasn't unlocked.
+
+Safari import is optional. It requires the macOS Safari Automation permission and Safari’s
+**Develop → Allow JavaScript from Apple Events** setting. One-chat imports use the active
+matching Messenger chat; **File → Cache Encrypted Chats in Safari…** asks for confirmation,
+opens a separate Safari window for the cache, and can be paused or resumed in Activity.
+Hermes imports locally and checks that Safari is signed in to the same Messenger account.
+
 ### Optional: Load Messenger Web on demand
 
 Hermes keeps Messenger Web running in the background by default for incoming call notifications

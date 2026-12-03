@@ -544,6 +544,16 @@ func (s *Store) SetThreadLastRead(id string, ts int64) {
 	_, _ = s.db.Exec(`UPDATE threads SET last_read=MAX(last_read, ?) WHERE id=?`, ts, id)
 }
 
+// initializeThreadLastRead gives an imported chat a watermark if it did not already have one.
+// Test the watermark and manual unread marker in the same statement as the update.
+func (s *Store) initializeThreadLastRead(id string, ts int64) error {
+	_, err := s.db.Exec(`
+		UPDATE threads SET last_read=?
+		WHERE id=? AND last_read=0 AND NOT EXISTS (SELECT 1 FROM kv WHERE key=? AND value!='')
+	`, ts, id, kvUnread+id)
+	return err
+}
+
 func (s *Store) SetThreadHasMoreBefore(id string, hasMore bool) {
 	_, _ = s.db.Exec(`UPDATE threads SET has_more_before=? WHERE id=?`, hasMore, id)
 }
@@ -742,7 +752,7 @@ func scanMessage(row interface{ Scan(...any) error }) (*messageRow, error) {
 	return &m, nil
 }
 
-func (s *Store) PutMessage(m *messageRow) {
+func (s *Store) PutMessage(m *messageRow) error {
 	var replyJSON []byte
 	if m.ReplyTo != nil {
 		replyJSON, _ = json.Marshal(m.ReplyTo)
@@ -758,7 +768,7 @@ func (s *Store) PutMessage(m *messageRow) {
 	if m.Status == "" {
 		m.Status = statusSent
 	}
-	_, _ = s.db.Exec(`
+	_, err := s.db.Exec(`
 		INSERT INTO messages (`+messageColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			thread_id=excluded.thread_id, sender_id=excluded.sender_id, timestamp=excluded.timestamp,
@@ -768,6 +778,7 @@ func (s *Store) PutMessage(m *messageRow) {
 			wa_chat=excluded.wa_chat, wa_sender=excluded.wa_sender, mentions=excluded.mentions
 	`, m.ID, m.ThreadID, m.SenderID, m.Timestamp, m.Text, m.IsSystem, string(replyJSON), string(attachmentsJSON),
 		m.Status, m.IsUnsent, m.IsEdited, m.OTID, m.WAChat, m.WASender, string(mentionsJSON))
+	return err
 }
 
 func (s *Store) GetMessage(id string) *messageRow {
