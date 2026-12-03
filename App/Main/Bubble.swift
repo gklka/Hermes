@@ -2,25 +2,66 @@ import AppKit
 import AVFoundation
 
 enum BubbleColors {
-    static let outgoing = NSColor.systemBlue
+    /// The official app's default outgoing bubble color ("Messenger blue"), in the light variant.
+    static let outgoing = NSColor(srgbRed: 0, green: 0.6, blue: 1, alpha: 1)
+    static func contrastingText(on color: NSColor) -> NSColor {
+        let resolved = color.usingColorSpace(.sRGB) ?? color
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        return luminance > 0.55 ? NSColor.black : NSColor.white
+    }
     static let incoming = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 0.23, green: 0.23, blue: 0.24, alpha: 1)
             : NSColor(srgbRed: 0.91, green: 0.91, blue: 0.92, alpha: 1)
     }
 
-    /// A chat's custom Messenger theme colors ("#rrggbb"); empty for the default theme.
-    static func theme(_ hexColors: [String]?) -> [NSColor] {
-        (hexColors ?? []).compactMap { hex in
-            guard hex.count == 7, hex.hasPrefix("#"), let value = UInt32(hex.dropFirst(), radix: 16) else { return nil }
-            return NSColor(
-                srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
-                green: CGFloat((value >> 8) & 0xFF) / 255,
-                blue: CGFloat(value & 0xFF) / 255,
-                alpha: 1
-            )
-        }
+    /// A chat's custom Messenger theme colors ("#rrggbb"), both variants: the light one, and
+    /// the dark one (the light's when the theme has no dark variant). Both fall back to solid
+    /// Messenger blue — the official app's default theme — when the chat has no custom colors.
+    static func pair(_ hexLight: [String]?, _ hexDark: [String]?) -> (light: [NSColor], dark: [NSColor]) {
+        let light = colors(hexLight)
+        let dark = colors(hexDark)
+        let resolvedLight = !light.isEmpty ? light : (!dark.isEmpty ? dark : defaultLight.compactMap { color($0) })
+        let resolvedDark = !dark.isEmpty ? dark : (!light.isEmpty ? light : defaultDark.compactMap { color($0) })
+        return (resolvedLight, resolvedDark)
     }
+
+    /// A chat's theme colors for the current appearance.
+    static func theme(_ hexColors: [String]?, dark hexColorsDark: [String]? = nil) -> [NSColor] {
+        let both = pair(hexColors, hexColorsDark)
+        return variant(both.light, dark: both.dark)
+    }
+
+    /// The variant that matches the current appearance.
+    static func variant(_ light: [NSColor], dark: [NSColor]?) -> [NSColor] {
+        let darkMode = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if darkMode, let dark, !dark.isEmpty { return dark }
+        return light
+    }
+
+    /// A chat's custom Messenger theme colors ("#rrggbb") as they are, empty when it has none.
+    static func colors(_ hexColors: [String]?) -> [NSColor] {
+        (hexColors ?? []).compactMap { color($0) }
+    }
+
+    /// A "#rrggbb" string as a color, nil when malformed.
+    static func color(_ hex: String) -> NSColor? {
+        guard hex.count == 7, hex.hasPrefix("#"), let value = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        return NSColor(
+            srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
+            green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+
+    /// Messenger's default theme: solid blue bubbles, a different blue in the dark variant.
+    static let defaultLight = ["#0099ff"]
+    static let defaultDark = ["#0e92eb"]
 }
 
 /// The chat's measurements, shared by its bubbles and rows.
