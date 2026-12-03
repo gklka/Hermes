@@ -284,10 +284,10 @@ func fillConsumerContent(row *messageRow, content *waConsumerApplication.Consume
 	attachmentID := func() string { return fmt.Sprintf("%s-%d", row.ID, len(row.Attachments)) }
 	switch {
 	case content.GetMessageText() != nil:
-		row.Text = content.GetMessageText().GetText()
+		setConsumerText(row, content.GetMessageText())
 	case content.GetExtendedTextMessage() != nil:
 		ext := content.GetExtendedTextMessage()
-		row.Text = ext.GetText().GetText()
+		setConsumerText(row, ext.GetText())
 		if url := firstNonEmpty(ext.GetCanonicalURL(), ext.GetMatchedText()); url != "" && ext.GetTitle() != "" {
 			row.Attachments = append(row.Attachments, storedAttachment{apiAttachment: apiAttachment{
 				ID: attachmentID(), Kind: kindLink, URL: url, Title: ext.GetTitle(),
@@ -302,7 +302,7 @@ func fillConsumerContent(row *messageRow, content *waConsumerApplication.Consume
 		a := waAttachment(attachmentID(), kindImage, transport.GetIntegral().GetTransport(), whatsmeow.MediaImage)
 		a.Width, a.Height = int(transport.GetAncillary().GetWidth()), int(transport.GetAncillary().GetHeight())
 		row.Attachments = append(row.Attachments, a)
-		row.Text = img.GetCaption().GetText()
+		setConsumerText(row, img.GetCaption())
 	case content.GetVideoMessage() != nil:
 		video := content.GetVideoMessage()
 		transport, err := video.Decode()
@@ -319,7 +319,7 @@ func fillConsumerContent(row *messageRow, content *waConsumerApplication.Consume
 		}
 		a.Width, a.Height = int(transport.GetAncillary().GetWidth()), int(transport.GetAncillary().GetHeight())
 		row.Attachments = append(row.Attachments, a)
-		row.Text = video.GetCaption().GetText()
+		setConsumerText(row, video.GetCaption())
 	case content.GetAudioMessage() != nil:
 		transport, err := content.GetAudioMessage().Decode()
 		if err != nil {

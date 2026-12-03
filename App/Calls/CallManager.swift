@@ -76,10 +76,9 @@ final class CallManager: NSObject, WKUIDelegate, WKScriptMessageHandler {
                 let web = web
                 // The call's popup needs its chat to stay open in the page.
                 let clicked = try await web.withExclusiveAccess(parks: false, prioritizing: true) {
+                    // The window may have been closed while waiting for the page.
                     guard self.pendingWindow === window else { return false }
-                    guard await web.start(showWindow: false) else { throw CallError.notLoggedIn }
-                    guard self.pendingWindow === window else { return false }
-                    await web.navigate(toPath: path)
+                    try await web.navigate(toPath: path)
                     guard self.pendingWindow === window else { return false }
                     self.awaitingOutgoingPopup = true
                     return try await web.evaluate(Self.clickCallButtonScript(video: video), as: Bool.self)
@@ -222,7 +221,6 @@ final class CallManager: NSObject, WKUIDelegate, WKScriptMessageHandler {
             do {
                 try await web.withExclusiveAccess(parks: false, prioritizing: true) {
                     guard self.nativeRing?.event.id == event.id, self.nativeRing?.isDismissed == false else { return }
-                    guard await web.start(showWindow: false) else { throw CallError.notLoggedIn }
                     try Task.checkCancellation()
                     guard self.nativeRing?.event.id == event.id, self.nativeRing?.isDismissed == false else { return }
                     let monitoring = try await web.evaluate(
@@ -276,7 +274,7 @@ final class CallManager: NSObject, WKUIDelegate, WKScriptMessageHandler {
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.webView === web.webView, message.frameInfo.isMainFrame,
+        guard let page = web.liveWebView, message.webView === page, message.frameInfo.isMainFrame,
               let url = message.frameInfo.request.url, url.scheme == "https",
               url.host == "www.facebook.com" || url.host == "facebook.com",
               url.path == "/messages" || url.path.hasPrefix("/messages/"),
@@ -374,11 +372,11 @@ final class CallManager: NSObject, WKUIDelegate, WKScriptMessageHandler {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         let window: CallWindowController
-        if webView === web.webView, awaitingOutgoingPopup, let pendingWindow {
+        if webView === web.liveWebView, awaitingOutgoingPopup, let pendingWindow {
             window = pendingWindow
             self.pendingWindow = nil
             awaitingOutgoingPopup = false
-        } else if webView === web.webView, answeredUntil > Date() {
+        } else if webView === web.liveWebView, answeredUntil > Date() {
             clearAnswerExpectation()
             window = CallWindowController(title: answeredName)
             add(window)
