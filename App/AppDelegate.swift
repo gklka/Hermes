@@ -333,6 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OutgoingMedia.clear()
         LinkPreviews.shared.clear()
         ImageCache.shared.clear()
+        ThemeBackgrounds.shared.clear()
         LocationCardView.clearCache()
         if let next = Accounts.loggedOut() {
             Accounts.switchTo(next.key)

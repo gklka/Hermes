@@ -75,10 +75,17 @@ type requestParams struct {
 	Added        []apiNewPollOption `json:"added"`
 
 	// What the app read from Messenger's web app (the web.* requests).
-	Rows     []webThreadRow `json:"rows"`
-	Messages []webMessage   `json:"messages"`
-	Reacted  []webReacted   `json:"reacted"`
-	Colors   []string       `json:"colors"`
+	Rows        []webThreadRow `json:"rows"`
+	Messages    []webMessage   `json:"messages"`
+	Reacted     []webReacted   `json:"reacted"`
+	Colors      []string       `json:"colors"`
+	ColorsLight []string       `json:"colorsLight"`
+	ColorsDark  []string       `json:"colorsDark"`
+	// The web app's incoming bubble and text colors for the chat ("#rrggbb", "" when unset).
+	IncomingLight     string `json:"incomingLight"`
+	IncomingDark      string `json:"incomingDark"`
+	IncomingTextLight string `json:"incomingTextLight"`
+	IncomingTextDark  string `json:"incomingTextDark"`
 }
 
 func (c *Core) dispatch(req rpcRequest) (any, error) {
@@ -122,7 +129,10 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 		c.importWebReactionUpdates(p.ThreadID, p.Reacted)
 		return nil, nil
 	case "web.setThreadTheme":
-		c.setThreadTheme(p.ThreadID, p.Colors, p.Emoji)
+		c.setWebThreadTheme(p.ThreadID, p.ColorsLight, p.ColorsDark, p.Emoji, apiTheme{
+			Light: apiThemeVariant{IncomingColors: nonEmpty(p.IncomingLight), IncomingTextColor: p.IncomingTextLight},
+			Dark:  apiThemeVariant{IncomingColors: nonEmpty(p.IncomingDark), IncomingTextColor: p.IncomingTextDark},
+		})
 		return nil, nil
 	case "web.threadWebID":
 		return map[string]string{"webID": c.webThreadID(p.ThreadID)}, nil
@@ -142,6 +152,8 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 		return c.createGroupChat(ctx, p.UserIDs)
 	case "threads.resync":
 		return nil, c.resyncThread(p.ThreadID)
+	case "threads.refreshThemeAssets":
+		return nil, c.refreshThemeAssets(ctx, p.ThreadID)
 	case "threads.fetchExtras":
 		go c.fetchThreadExtras(p.ThreadID)
 		return nil, nil

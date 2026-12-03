@@ -28,6 +28,11 @@ final class ChatViewController: NSViewController {
 
     let store = ChatStore.shared
     let scrollView = NSScrollView()
+    /// The chat theme's background, behind the messages.
+    let backgroundView = ChatBackgroundView()
+    /// Theme colors are resolved per appearance when rows are configured: a light/dark switch
+    /// reloads them.
+    private var appearanceObservation: NSKeyValueObservation?
     let tableView = ChatTableView()
     let compose = ComposeView()
     /// In place of the compose bar in a message request (+Requests).
@@ -41,6 +46,7 @@ final class ChatViewController: NSViewController {
     private var lastConversation: Conversation?
     /// Checks for the user coming back while the chat on screen waits to be read.
     private var idleTimer: Timer?
+    private var themeRefreshTimer: Timer?
     private var lastBubbleMaxWidth: CGFloat = 0
 
     /// Measured row heights, for the current bubble width.
@@ -200,11 +206,16 @@ final class ChatViewController: NSViewController {
         emptyLabel.textColor = .tertiaryLabelColor
 
         // The compose bar is a split view accessory (see composeAccessory); messages scroll under it.
-        for view in [scrollView, animationOverlay, emptyLabel, progressLine] as [NSView] {
+        // The theme background first, so everything else is on top of it.
+        for view in [backgroundView, scrollView, animationOverlay, emptyLabel, progressLine] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         NSLayoutConstraint.activate([
+            backgroundView.topAnchor.constraint(equalTo: root.topAnchor),
+            backgroundView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            backgroundView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            backgroundView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             // On the toolbar's bottom edge.
             progressLine.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
             progressLine.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -226,6 +237,14 @@ final class ChatViewController: NSViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // AppKit changes the appearance on the main thread.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.threadID != nil else { return }
+                self.updateComposeTheme()
+                self.reload()
+            }
+        }
         store.changes
             .sink { [weak self] change in self?.storeChanged(change) }
             .store(in: &cancellables)
@@ -303,7 +322,10 @@ final class ChatViewController: NSViewController {
             let changed = conversation?.participants != old?.participants
                 || conversation?.isGroup != old?.isGroup
                 || conversation?.isEncrypted != old?.isEncrypted
+                || conversation?.supportsEveryoneMention != old?.supportsEveryoneMention
                 || conversation?.bubbleColors != old?.bubbleColors
+                || conversation?.bubbleColorsDark != old?.bubbleColorsDark
+                || conversation?.theme != old?.theme
                 || conversation?.quickEmoji != old?.quickEmoji
                 || conversation?.requestList != old?.requestList
             if changed {
@@ -367,6 +389,8 @@ final class ChatViewController: NSViewController {
     // MARK: - Showing a chat
 
     func show(threadID: String?) {
+        themeRefreshTimer?.invalidate()
+        themeRefreshTimer = nil
         if editTarget != nil {
             // Leaving the chat cancels the edit and brings back what was typed before it.
             finishEditing()
@@ -404,16 +428,26 @@ final class ChatViewController: NSViewController {
         updateEmptyState()
         reload(scrollToBottom: true)
         guard let threadID else { return }
+        let encrypted = store.conversation(threadID)?.isEncrypted == true
+        // A chat whose theme arrived only as a sampled color: its row brings the theme's ID,
+        // and with it the catalog's real gradient stops.
+        if !encrypted, (store.conversation(threadID)?.bubbleColors?.count ?? 0) < 2 {
+            store.refreshTheme(threadID)
+        }
+        themeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, self.threadID == threadID else { return }
+            Task { await WebThemeReader.shared.refresh(threadID: threadID) }
+        }
         store.clearMarkedUnread(threadID)
         Notifier.shared.clear(threadID: threadID)
         compose.focus()
-        store.refreshTheme(threadID)
-        let encrypted = store.conversation(threadID)?.isEncrypted == true
         if encrypted {
             // Queued at once (the Activity window shows it), even while another chat is being
             // read; and before the first page, which then doesn't fetch the server's history
             // (the unencrypted past) ahead of the latest messages.
             WebHistoryImporter.shared.importHistory(threadID: threadID)
+        } else {
+            Task { await WebThemeReader.shared.refresh(threadID: threadID) }
         }
         openingThread = threadID
         Task {
@@ -424,18 +458,15 @@ final class ChatViewController: NSViewController {
                 reload(scrollToBottom: pendingReveal == nil)
                 markReadIfVisible()
             }
-            if encrypted {
-                // A theme changed while the app wasn't running only shows in the web app;
-                // reading it waits its turn for the page too.
-                await WebThemeReader.shared.refresh(threadID: threadID)
-            }
+            if encrypted { await WebThemeReader.shared.refresh(threadID: threadID) }
         }
     }
 
     /// The compose button shows the chat's quick reaction, tinted with its theme color (a
     /// gradient's lower color, which is the one next to the compose bar).
     private func updateComposeTheme() {
-        compose.setQuickReaction(lastConversation?.quickEmoji, tint: BubbleColors.theme(lastConversation?.bubbleColors).last)
+        backgroundView.configure(theme: lastConversation?.theme, threadID: threadID)
+        compose.setQuickReaction(lastConversation?.quickEmoji, tint: BubbleColors.theme(lastConversation?.bubbleColors, dark: lastConversation?.bubbleColorsDark).last)
         updateMentionCandidates()
         updateRequestBar()
         updateProgressLine()
@@ -443,22 +474,23 @@ final class ChatViewController: NSViewController {
 
     /// The first read's progress in the chat's tint (the compose bar's).
     @objc private func updateProgressLine() {
-        progressLine.color = BubbleColors.theme(lastConversation?.bubbleColors).last ?? BubbleColors.outgoing
+        progressLine.color = BubbleColors.theme(lastConversation?.bubbleColors, dark: lastConversation?.bubbleColorsDark).last ?? BubbleColors.outgoing
         progressLine.setProgress(threadID.flatMap { WebHistoryImporter.shared.firstReadProgress($0) }, chat: threadID)
     }
 
-    /// In a group chat, its other members can be tagged with @ (not in encrypted groups, whose
-    /// tags the core doesn't send).
+    /// Group chats can offer @everyone when the core supports it. Individual tags are sent in
+    /// unencrypted groups.
     private func updateMentionCandidates() {
-        guard let conversation = lastConversation, conversation.isGroup, !conversation.isEncrypted else {
+        guard let conversation = lastConversation, conversation.isGroup else {
             compose.mentionCandidates = []
             return
         }
         let selfID = store.account?.id
-        compose.mentionCandidates = conversation.participants
+        let people = conversation.isEncrypted ? [] : conversation.participants
             .filter { $0.id != selfID && !$0.name.isEmpty }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { MentionCandidate(id: $0.id, name: $0.name, avatarURL: $0.avatarURL) }
+        compose.mentionCandidates = conversation.supportsEveryoneMention == true ? [.everyone] + people : people
     }
 
     /// The chat is in front of the user, who is there: shown, and the computer isn't idle (a
@@ -655,7 +687,15 @@ final class ChatViewController: NSViewController {
         var layout = MessageCellView.Layout()
         layout.maxWidth = bubbleMaxWidth
         layout.isFirstInGroup = !continuesPrevious
-        layout.outgoingColors = BubbleColors.theme(conversation.bubbleColors)
+        let both = BubbleColors.pair(conversation.bubbleColors, conversation.bubbleColorsDark)
+        layout.outgoingColors = both.light
+        layout.outgoingColorsDark = both.dark
+        if let theme = conversation.theme {
+            layout.incomingColors = BubbleColors.colors(theme.light.incomingColors)
+            layout.incomingColorsDark = BubbleColors.colors(theme.dark.incomingColors)
+            layout.incomingTextColor = theme.light.incomingTextColor.flatMap { BubbleColors.color($0) }
+            layout.incomingTextColorDark = theme.dark.incomingTextColor.flatMap { BubbleColors.color($0) }
+        }
         layout.showsEditHistory = expandedEdits.contains(message.id)
         if conversation.isGroup && !message.isFromMe {
             let participant = store.participant(message.senderID, in: conversation.id)
@@ -903,7 +943,7 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
             return cell
         case .pollCard(let message, let poll):
             let cell = reuse("PollCard", sizing: sizing) { PollCardCellView() }
-            let theme = BubbleColors.theme(store.conversation(message.threadID)?.bubbleColors)
+            let theme = BubbleColors.theme(store.conversation(message.threadID)?.bubbleColors, dark: store.conversation(message.threadID)?.bubbleColorsDark)
             let color = message.isFromMe ? theme.first ?? BubbleColors.outgoing : BubbleColors.incoming
             let bubbles: PollBubblesView
             if !sizing, let shown = pollViews[message.id], shown.fits(outgoing: message.isFromMe, maxWidth: bubbleMaxWidth, questionColor: color) {

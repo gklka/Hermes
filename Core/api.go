@@ -18,26 +18,32 @@ type apiParticipant struct {
 }
 
 type apiConversation struct {
-	ID              string           `json:"id"`
-	Name            string           `json:"name"`
-	AvatarURL       string           `json:"avatarURL,omitempty"`
-	Snippet         string           `json:"snippet"`
-	SnippetSenderID string           `json:"snippetSenderID,omitempty"`
-	LastActivity    int64            `json:"lastActivity"`
-	UnreadCount     int              `json:"unreadCount"`
-	IsGroup         bool             `json:"isGroup"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	AvatarURL       string `json:"avatarURL,omitempty"`
+	Snippet         string `json:"snippet"`
+	SnippetSenderID string `json:"snippetSenderID,omitempty"`
+	LastActivity    int64  `json:"lastActivity"`
+	UnreadCount     int    `json:"unreadCount"`
+	IsGroup         bool   `json:"isGroup"`
+	// Whether the connection supports a thread-wide @everyone tag in this chat.
+	SupportsEveryoneMention bool `json:"supportsEveryoneMention,omitempty"`
 	// HasCustomName: the chat's name was set on Facebook (not composed from the members' names).
-	HasCustomName   bool             `json:"hasCustomName"`
-	IsEncrypted     bool             `json:"isEncrypted"`
-	IsMuted         bool             `json:"isMuted"`
-	IsMarketplace   bool             `json:"isMarketplace"`
-	RequestList     string           `json:"requestList,omitempty"` // a message request: "mayKnow" or "spam"
-	Participants    []apiParticipant `json:"participants"`
+	HasCustomName bool             `json:"hasCustomName"`
+	IsEncrypted   bool             `json:"isEncrypted"`
+	IsMuted       bool             `json:"isMuted"`
+	IsMarketplace bool             `json:"isMarketplace"`
+	RequestList   string           `json:"requestList,omitempty"` // a message request: "mayKnow" or "spam"
+	Participants  []apiParticipant `json:"participants"`
 	// Pinned messages' IDs, newest pin first. Synced from Messenger (LSSetPinnedMessage).
 	PinnedMessageIDs []string `json:"pinnedMessageIDs,omitempty"`
 	// The chat's custom Messenger theme for outgoing bubbles: one CSS color, or several for a
 	// gradient (top to bottom of the visible chat). Empty for the default theme.
 	BubbleColors []string `json:"bubbleColors,omitempty"`
+	// The same, the dark variant's stops (when the theme has different ones).
+	BubbleColorsDark []string `json:"bubbleColorsDark,omitempty"`
+	// The theme's background and incoming bubble colors (nil for themes without any).
+	Theme *apiTheme `json:"theme,omitempty"`
 	// The chat's custom quick reaction emoji (the composer's like button). Empty for the default like.
 	QuickEmoji string `json:"quickEmoji,omitempty"`
 	// SnippetUnsent: the latest message was unsent by SnippetSenderID (so there's no snippet text).
@@ -287,3 +293,20 @@ const (
 	stateConnected    = "connected"
 	stateDisconnected = "disconnected"
 )
+
+// apiTheme is what a chat theme shows besides the outgoing bubbles, per appearance.
+type apiTheme struct {
+	Light apiThemeVariant `json:"light"`
+	Dark  apiThemeVariant `json:"dark"`
+}
+
+// apiThemeVariant: the chat's background picture (a signed CDN link that expires after a few
+// days; BackgroundID stays the same, so the app keeps the downloaded file by it) with the
+// colors that fill in around it, and the incoming bubbles' colors ("#rrggbb", top to bottom).
+type apiThemeVariant struct {
+	BackgroundID      string   `json:"backgroundID,omitempty"`
+	BackgroundURL     string   `json:"backgroundURL,omitempty"`
+	BackgroundColors  []string `json:"backgroundColors,omitempty"`
+	IncomingColors    []string `json:"incomingColors,omitempty"`
+	IncomingTextColor string   `json:"incomingTextColor,omitempty"`
+}
