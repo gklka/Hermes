@@ -25,6 +25,7 @@ final class WebChatImporter {
     /// Imports now and then every 10 minutes: the chats the web app shows at first. Scrolling
     /// to the bottom of the chat list reads more (`loadMore`), as on the web.
     func start() {
+        guard !WebSyncController.loadsOnDemand else { return }
         Task { await runOnce() }
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in

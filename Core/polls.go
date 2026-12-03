@@ -344,20 +344,23 @@ func (c *Core) setPollCard(pollID, messageID string, timestamp int64, cs *change
 	c.store.Set(kvPollCard+pollID, messageID)
 }
 
-// pollCardMessages maps each poll's card message ID to the poll ID, for showing a poll on its
-// card message even when the message itself has no stored poll attachment (restored polls).
-func (s *Store) pollCardMessages() map[string]string {
-	rows, err := s.db.Query(`SELECT key, value FROM kv WHERE key LIKE ?`, kvPollCard+"%")
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
+// pollCardMessages maps requested card message IDs to polls that may have no stored attachment.
+func (s *Store) pollCardMessages(ids []string) map[string]string {
 	out := map[string]string{}
-	for rows.Next() {
-		var key, messageID string
-		if rows.Scan(&key, &messageID) == nil && messageID != "" {
-			out[messageID] = strings.TrimPrefix(key, kvPollCard)
+	for batch := range slices.Chunk(ids, 500) {
+		placeholders, args := messageIDArgs(batch)
+		rows, err := s.db.Query(`SELECT key, value FROM kv WHERE `+pollCardKeyMatch+
+			` AND value IN (`+placeholders+`) ORDER BY rowid`, args...)
+		if err != nil {
+			continue
 		}
+		for rows.Next() {
+			var key, messageID string
+			if rows.Scan(&key, &messageID) == nil && messageID != "" {
+				out[messageID] = strings.TrimPrefix(key, kvPollCard)
+			}
+		}
+		rows.Close()
 	}
 	return out
 }

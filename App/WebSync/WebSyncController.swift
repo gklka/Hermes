@@ -11,6 +11,12 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// the session and restored chats when the view is released.
     private(set) var liveWebView: WKWebView?
 
+    /// Opt-in (`WebLoadOnDemand`): the background page is released when idle, and created again
+    /// when something needs it. Incoming calls may not ring while it's released.
+    static var loadsOnDemand: Bool { UserDefaults.standard.bool(forKey: "WebLoadOnDemand") }
+    private var idleSince = Date()
+    private var idleTimer: Timer?
+
     // Keep the existing background listener. Switching to a foreground restore or cache
     // view changes its rendering rules; switch back once that work finishes.
     /// Where the web view lives while its own window is closed. WebKit pauses lazy loading and
@@ -107,6 +113,20 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         memoryTimer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { _ = Task { await self?.reloadBackgroundIfTooBig() } }
         }
+        if Self.loadsOnDemand {
+            idleTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.releaseIfIdle() }
+            }
+        }
+    }
+
+    /// On demand: the background page goes once nothing has used it for 30 seconds.
+    private func releaseIfIdle() {
+        guard Self.loadsOnDemand, liveWebView != nil, pagePurpose == .background, !restoreOwnsPage,
+              pageRetainers == 0, !isBusy, busyWaiters.isEmpty, window?.isVisible != true,
+              !CallManager.shared.isInCall, Date().timeIntervalSince(idleSince) >= 30 else { return }
+        CoreBridge.shared.log("WebSync: released the idle page")
+        suspendNow()
     }
 
     /// Releases the web content while keeping its persistent website data.
@@ -630,6 +650,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         isBusy = true
         foregroundCacheActive = foregroundCache
         defer {
+            idleSince = Date()
             if session == self.session {
                 foregroundCacheActive = false
                 advanceQueue()
@@ -669,7 +690,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     private var needsBackgroundListener = false
 
     private func restoreBackgroundListener() {
-        guard !restoreOwnsPage, !isBusy, !CallManager.shared.isInCall,
+        guard !Self.loadsOnDemand, !restoreOwnsPage, !isBusy, !CallManager.shared.isInCall,
               liveWebView == nil, ChatStore.shared.account != nil else { return }
         let session = self.session
         Task {

@@ -259,6 +259,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    @objc func refreshEncryptedChatList(_ sender: Any?) {
+        Task { await WebChatImporter.shared.runOnce() }
+    }
+
     @objc func showWebSync(_ sender: Any?) {
         let threadID = (NSApp.keyWindow?.windowController as? ChatWindowController)?.threadID
             ?? mainWindowController?.chatViewController.threadID
@@ -353,6 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OutgoingMedia.clear()
         LinkPreviews.shared.clear()
         ImageCache.shared.clear()
+        ThemeBackgrounds.shared.clear()
         LocationCardView.clearCache()
         if let next = Accounts.loggedOut() {
             Accounts.switchTo(next.key)

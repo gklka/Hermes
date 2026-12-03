@@ -102,6 +102,17 @@ matching Messenger chat; **File → Cache Encrypted Chats in Safari…** asks fo
 opens a separate Safari window for the cache, and can be paused or resumed in Activity.
 Hermes imports locally and checks that Safari is signed in to the same Messenger account.
 
+### Optional: Load Messenger Web on demand
+
+Hermes keeps Messenger Web running in the background by default for incoming call notifications
+and periodic encrypted-chat discovery. To use less memory at idle, set
+`defaults write <Hermes bundle identifier> WebLoadOnDemand -bool YES`, then restart Hermes
+(replace the bracketed placeholder with your build's bundle identifier). This mode releases the
+idle page while retaining the saved web session, and loads a page again when needed. **Incoming
+calls may not ring while the page is closed.** Use **File → Refresh Encrypted Chat List** to
+refresh manually; the periodic refresh is disabled in this mode. Set the preference to
+`NO` and restart to restore the background listener.
+
 ## Limitations
 
 - Calls depend on Messenger's web app.
