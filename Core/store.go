@@ -1000,18 +1000,19 @@ const stickerSnippet = "·"
 func (s *Store) Conversation(t *threadRow, selfID string) apiConversation {
 	participants := s.Participants(t.ID)
 	conv := apiConversation{
-		ID:              t.ID,
-		Name:            t.Name,
-		AvatarURL:       t.AvatarURL,
-		Snippet:         strings.ReplaceAll(t.Snippet, likeSticker, "👍"),
-		SnippetSenderID: t.SnippetSenderID,
-		LastActivity:    t.LastActivity,
-		IsGroup:         !t.Type.IsOneToOne(),
-		IsEncrypted:     t.Type.IsWhatsApp(),
-		IsMuted:         t.MuteUntil == -1 || t.MuteUntil > time.Now().UnixMilli(),
-		IsMarketplace:   t.Type == table.MARKETPLACE,
-		RequestList:     t.RequestList(),
-		Participants:    make([]apiParticipant, 0, len(participants)),
+		ID:                      t.ID,
+		Name:                    t.Name,
+		AvatarURL:               t.AvatarURL,
+		Snippet:                 strings.ReplaceAll(t.Snippet, likeSticker, "👍"),
+		SnippetSenderID:         t.SnippetSenderID,
+		LastActivity:            t.LastActivity,
+		IsGroup:                 !t.Type.IsOneToOne(),
+		SupportsEveryoneMention: t.supportsEveryoneMention(),
+		IsEncrypted:             t.Type.IsWhatsApp(),
+		IsMuted:                 t.MuteUntil == -1 || t.MuteUntil > time.Now().UnixMilli(),
+		IsMarketplace:           t.Type == table.MARKETPLACE,
+		RequestList:             t.RequestList(),
+		Participants:            make([]apiParticipant, 0, len(participants)),
 	}
 	if t.Snippet == stickerSnippet {
 		// Messenger's snippet for stickers (including the big like); use the latest message instead.

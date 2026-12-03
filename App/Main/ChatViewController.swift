@@ -325,6 +325,7 @@ final class ChatViewController: NSViewController {
             let changed = conversation?.participants != old?.participants
                 || conversation?.isGroup != old?.isGroup
                 || conversation?.isEncrypted != old?.isEncrypted
+                || conversation?.supportsEveryoneMention != old?.supportsEveryoneMention
                 || conversation?.bubbleColors != old?.bubbleColors
                 || conversation?.bubbleColorsDark != old?.bubbleColorsDark
                 || conversation?.theme != old?.theme
@@ -480,18 +481,19 @@ final class ChatViewController: NSViewController {
         progressLine.setProgress(threadID.flatMap { WebHistoryImporter.shared.firstReadProgress($0) }, chat: threadID)
     }
 
-    /// In a group chat, its other members can be tagged with @ (not in encrypted groups, whose
-    /// tags the core doesn't send).
+    /// Group chats can offer @everyone when the core supports it. Individual tags are sent in
+    /// unencrypted groups.
     private func updateMentionCandidates() {
-        guard let conversation = lastConversation, conversation.isGroup, !conversation.isEncrypted else {
+        guard let conversation = lastConversation, conversation.isGroup else {
             compose.mentionCandidates = []
             return
         }
         let selfID = store.account?.id
-        compose.mentionCandidates = conversation.participants
+        let people = conversation.isEncrypted ? [] : conversation.participants
             .filter { $0.id != selfID && !$0.name.isEmpty }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { MentionCandidate(id: $0.id, name: $0.name, avatarURL: $0.avatarURL) }
+        compose.mentionCandidates = conversation.supportsEveryoneMention == true ? [.everyone] + people : people
     }
 
     /// The chat is in front of the user, who is there: shown, and the computer isn't idle (a

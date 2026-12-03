@@ -26,6 +26,8 @@ type apiConversation struct {
 	LastActivity    int64  `json:"lastActivity"`
 	UnreadCount     int    `json:"unreadCount"`
 	IsGroup         bool   `json:"isGroup"`
+	// Whether the connection supports a thread-wide @everyone tag in this chat.
+	SupportsEveryoneMention bool `json:"supportsEveryoneMention,omitempty"`
 	// HasCustomName: the chat's name was set on Facebook (not composed from the members' names).
 	HasCustomName bool             `json:"hasCustomName"`
 	IsEncrypted   bool             `json:"isEncrypted"`

@@ -1,17 +1,21 @@
 import AppKit
 
-/// Someone who can be tagged with @ in the compose field.
+/// A person or the whole group, for the compose field's @ picker.
 struct MentionCandidate: Equatable {
     let id: String
     let name: String
     let avatarURL: String?
+
+    static let everyone = MentionCandidate(id: "", name: "everyone", avatarURL: nil)
+
+    var isEveryone: Bool { id.isEmpty }
 }
 
 /// The list of people that opens over the compose field while an "@name" is typed. It never
 /// becomes key, so typing stays in the field; the field forwards the arrow keys, Return, Tab and
 /// Escape to it.
 final class MentionPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    /// Called with the person clicked or chosen with Return/Tab.
+    /// Called with the entry clicked or chosen with Return/Tab.
     var onPick: ((MentionCandidate) -> Void)?
 
     private let panel: NSPanel
@@ -77,13 +81,15 @@ final class MentionPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate 
         panel.contentView = background
     }
 
-    /// Shows the people above `anchor` (the "@" in screen coordinates), the first one selected.
+    /// Shows the suggestions above `anchor` (the "@" in screen coordinates).
     /// Pass `below: true` to drop it under the anchor instead (for a field near the top of a window).
-    func show(_ candidates: [MentionCandidate], above anchor: NSRect, in window: NSWindow, below: Bool = false) {
-        let previous = selected
+    func show(_ candidates: [MentionCandidate], above anchor: NSRect, in window: NSWindow,
+              below: Bool = false, defaultSelection: MentionCandidate? = nil) {
+        let previous = selected.flatMap { isVisible || !$0.isEveryone ? $0 : nil }
         self.candidates = candidates
         tableView.reloadData()
-        let index = previous.flatMap { candidates.firstIndex(of: $0) } ?? 0
+        let index = previous.flatMap { candidates.firstIndex(of: $0) }
+            ?? defaultSelection.flatMap { candidates.firstIndex(of: $0) } ?? 0
         tableView.selectRowIndexes([index], byExtendingSelection: false)
         tableView.scrollRowToVisible(index)
 
@@ -161,16 +167,20 @@ private final class PickerTableView: NSTableView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// A person in the list: avatar and name.
+/// A picker entry with its avatar or group icon.
 private final class MentionCellView: NSTableCellView {
     private let avatar = AvatarView()
+    private let groupIcon = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
 
     init() {
         super.init(frame: .zero)
         nameLabel.font = .systemFont(ofSize: 13)
         nameLabel.lineBreakMode = .byTruncatingTail
-        for view in [avatar, nameLabel] as [NSView] {
+        groupIcon.image = NSImage(systemSymbolName: "person.2.fill", accessibilityDescription: nil)
+        groupIcon.imageScaling = .scaleProportionallyDown
+        groupIcon.contentTintColor = .secondaryLabelColor
+        for view in [avatar, groupIcon, nameLabel] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -180,6 +190,10 @@ private final class MentionCellView: NSTableCellView {
             avatar.centerYAnchor.constraint(equalTo: centerYAnchor),
             avatar.widthAnchor.constraint(equalToConstant: 22),
             avatar.heightAnchor.constraint(equalToConstant: 22),
+            groupIcon.centerXAnchor.constraint(equalTo: avatar.centerXAnchor),
+            groupIcon.centerYAnchor.constraint(equalTo: avatar.centerYAnchor),
+            groupIcon.widthAnchor.constraint(equalToConstant: 18),
+            groupIcon.heightAnchor.constraint(equalToConstant: 18),
             nameLabel.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 8),
             nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
             nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -190,7 +204,11 @@ private final class MentionCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(_ candidate: MentionCandidate) {
-        nameLabel.stringValue = candidate.name
-        avatar.configure(name: candidate.name, url: candidate.avatarURL)
+        nameLabel.stringValue = candidate.isEveryone ? "@" + candidate.name : candidate.name
+        avatar.isHidden = candidate.isEveryone
+        groupIcon.isHidden = !candidate.isEveryone
+        if !candidate.isEveryone {
+            avatar.configure(name: candidate.name, url: candidate.avatarURL)
+        }
     }
 }

@@ -32,6 +32,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     var lastActivity: Int64
     var unreadCount: Int
     var isGroup: Bool
+    var supportsEveryoneMention: Bool?
     var isEncrypted: Bool
     var isMuted: Bool
     var isMarketplace: Bool
