@@ -42,6 +42,8 @@ struct Conversation: Codable, Identifiable, Hashable {
     /// The chat's custom Messenger theme for outgoing bubbles: one color, or several for a
     /// gradient (top to bottom of the visible chat). Nil for the default theme.
     var bubbleColors: [String]?
+    /// The dark variant's colors, when the theme has different ones.
+    var bubbleColorsDark: [String]?
     /// The chat's custom quick reaction emoji (the like button). Nil for the default like.
     var quickEmoji: String?
     /// Pinned messages' IDs, newest pin first (synced from Messenger).

@@ -162,10 +162,10 @@ func (c *Core) handleThreadTables(tbl *table.LSTable, cs *changeSet) {
 		c.log.Debug().Str("thread_id", id).Int64("unknown1", t.Unknown1).Int64("unknown2", t.Unknown2).Msg("Theme changed")
 		if t.Unknown1 != 0 {
 			c.noteTheme(id, t.Unknown1, c.store.Get(kvEmoji+id))
-		} else {
-			c.setThreadTheme(id, nil, c.store.Get(kvEmoji+id))
+		} else if c.store.Get(kvWebTheme+id) == "" {
+			c.setThreadTheme(id, nil, nil, c.store.Get(kvEmoji+id))
 		}
-		if thread := c.store.GetThread(id); thread != nil && !thread.Type.IsWhatsApp() {
+		if thread := c.store.GetThread(id); thread != nil && !thread.Type.IsWhatsApp() && c.store.Get(kvWebTheme+id) == "" {
 			go c.refreshTheme(context.Background(), id)
 		}
 	}

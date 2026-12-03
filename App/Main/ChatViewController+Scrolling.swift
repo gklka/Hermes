@@ -70,7 +70,9 @@ extension ChatViewController {
 
     /// Gradient themes span the visible chat, so visible bubbles are realigned as it scrolls.
     func alignGradients() {
-        guard let threadID, (store.conversation(threadID)?.bubbleColors?.count ?? 0) > 1 else { return }
+        guard let threadID else { return }
+        let conversation = store.conversation(threadID)
+        guard (conversation?.bubbleColors?.count ?? 0) > 1 || (conversation?.bubbleColorsDark?.count ?? 0) > 1 else { return }
         for (_, cell) in visibleCells(MessageCellView.self) {
             cell.alignGradient(to: scrollView.contentView)
         }

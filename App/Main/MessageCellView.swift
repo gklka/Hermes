@@ -33,8 +33,11 @@ final class MessageCellView: NSTableCellView {
         var avatarURL: String?
         var isFirstInGroup = true
         var maxWidth: CGFloat = 400
-        /// The chat's custom theme for outgoing bubbles (one color or a gradient); empty for the default.
+        /// The chat's custom theme for outgoing bubbles (one color or a gradient); the default
+        /// theme's gradient for plain chats.
         var outgoingColors: [NSColor] = []
+        /// The same, the dark variant's colors.
+        var outgoingColorsDark: [NSColor] = []
         /// Earlier versions of an edited message are shown.
         var showsEditHistory = false
     }
@@ -331,7 +334,7 @@ final class MessageCellView: NSTableCellView {
         reactionsBadge.configure(
             emojis: emojis, highlighted: message.reactions.contains { $0.senderID == store.account?.id },
             // A gradient theme's lower color, as on the compose bar.
-            highlight: layout.outgoingColors.last ?? BubbleColors.outgoing
+            highlight: BubbleColors.variant(layout.outgoingColors, dark: layout.outgoingColorsDark).last ?? BubbleColors.outgoing
         )
 
         // Spacing: tight within a run, looser between runs, extra room for tapbacks.
@@ -444,6 +447,9 @@ final class MessageCellView: NSTableCellView {
     /// versions of an edit).
     private func configureBubble(_ message: ChatMessage, layout: Layout, preview: LinkPreviews.Source?) -> NSColor {
         let outgoing = message.isFromMe
+        // The theme colors for the current appearance (the row's layouts are kept while the
+        // chat is open, so a mode switch re-resolves here).
+        let outgoingColors = BubbleColors.variant(layout.outgoingColors, dark: layout.outgoingColorsDark)
         let text = message.isUnsent ? (outgoing ? "You unsent a message" : "Message unsent") : message.text
         // A few emoji alone are shown big, without a bubble.
         let jumbo = !message.isUnsent && text.isJumboEmoji && message.replyTo == nil
@@ -452,8 +458,8 @@ final class MessageCellView: NSTableCellView {
         configureLinkPreview(preview, message: message, maxWidth: layout.maxWidth)
 
         let onTheme = outgoing && !jumbo && !message.isUnsent
-        bubble.color = jumbo || message.isUnsent ? .clear : (outgoing ? layout.outgoingColors.first ?? BubbleColors.outgoing : BubbleColors.incoming)
-        bubble.gradientColors = onTheme && layout.outgoingColors.count > 1 ? layout.outgoingColors : nil
+        bubble.color = jumbo || message.isUnsent ? .clear : (outgoing ? outgoingColors.first ?? BubbleColors.outgoing : BubbleColors.incoming)
+        bubble.gradientColors = onTheme && outgoingColors.count > 1 ? outgoingColors : nil
         bubble.layer?.borderWidth = message.isUnsent ? 1 : 0
         bubble.layer?.borderColor = NSColor.separatorColor.cgColor
 
@@ -473,7 +479,7 @@ final class MessageCellView: NSTableCellView {
         // Selected text in the chat's theme color (lighter white on the themed bubble itself).
         let selection = outgoing && !jumbo
             ? color.withAlphaComponent(0.3)
-            : (layout.outgoingColors.last ?? BubbleColors.outgoing).withAlphaComponent(0.35)
+            : (outgoingColors.last ?? BubbleColors.outgoing).withAlphaComponent(0.35)
         textView.selectedTextAttributes = [.backgroundColor: selection]
         let insets = jumbo ? NSEdgeInsetsZero : BubbleMetrics.textInsets
         // The column's width (configureReply narrows it for a reply's thread line), not the

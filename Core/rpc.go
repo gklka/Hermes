@@ -75,10 +75,12 @@ type requestParams struct {
 	Added        []apiNewPollOption `json:"added"`
 
 	// What the app read from Messenger's web app (the web.* requests).
-	Rows     []webThreadRow `json:"rows"`
-	Messages []webMessage   `json:"messages"`
-	Reacted  []webReacted   `json:"reacted"`
-	Colors   []string       `json:"colors"`
+	Rows        []webThreadRow `json:"rows"`
+	Messages    []webMessage   `json:"messages"`
+	Reacted     []webReacted   `json:"reacted"`
+	Colors      []string       `json:"colors"`
+	ColorsLight []string       `json:"colorsLight"`
+	ColorsDark  []string       `json:"colorsDark"`
 }
 
 func (c *Core) dispatch(req rpcRequest) (any, error) {
@@ -122,7 +124,7 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 		c.importWebReactionUpdates(p.ThreadID, p.Reacted)
 		return nil, nil
 	case "web.setThreadTheme":
-		c.setThreadTheme(p.ThreadID, p.Colors, p.Emoji)
+		c.setWebThreadTheme(p.ThreadID, p.ColorsLight, p.ColorsDark, p.Emoji)
 		return nil, nil
 	case "web.threadWebID":
 		return map[string]string{"webID": c.webThreadID(p.ThreadID)}, nil

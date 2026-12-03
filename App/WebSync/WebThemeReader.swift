@@ -1,16 +1,17 @@
-import Foundation
+import AppKit
 
-/// Reads an encrypted chat's custom Messenger theme (outgoing bubble color or gradient) and quick
-/// reaction from Messenger's web app. The core gets other chats' themes from the sync, but an
-/// encrypted chat's theme changed while the app wasn't running only shows in the web app.
+/// Reads a chat's rendered Messenger theme (outgoing bubble color or gradient) and quick reaction
+/// from Messenger's web app. The thread sync's theme metadata can disagree with the rendered color.
 final class WebThemeReader {
     static let shared = WebThemeReader()
 
     private var reading: Set<String> = []
+    private var loggedGradientDiagnostics: Set<String> = []
 
     /// Forgets which chats were read (the account logged out).
     func reset() {
         reading = []
+        loggedGradientDiagnostics = []
     }
 
     /// Reads the theme whenever the chat is opened, so another device's theme change is picked up.
@@ -35,25 +36,54 @@ final class WebThemeReader {
                 reading.remove(threadID)
                 return
             }
-            struct Theme: Decodable { let colors: [String]; let emoji: String }
-            let theme = try await web.withExclusiveAccess {
+            struct Theme: Decodable {
+                let colors: [String]
+                let emoji: String
+                let gradientDiagnostics: [String]?
+            }
+            let themes = try await web.withExclusiveAccess {
+                () async throws -> (current: Theme?, other: Theme?, otherIsDark: Bool) in
                 // Closed while it waited for the page (clicking through chats): not needed now,
                 // it's read when the chat is opened again.
                 guard web.isChatShown?(threadID) ?? true else { throw CancellationError() }
                 await web.navigate(toPath: path)
-                return try await web.evaluate(Self.readScript(path: path), as: Theme?.self)
+                let current = try await web.evaluate(Self.readScript(path: path), as: Theme?.self)
+                guard let current, !current.colors.isEmpty else { return (nil, nil, false) }
+                // The other appearance's variant: the web view is forced into it, given a
+                // moment to re-render, and read again.
+                let isDark = web.webView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                let original = web.webView.appearance
+                web.webView.appearance = isDark ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua)
+                try? await Task.sleep(for: .seconds(2.5))
+                let other = try? await web.evaluate(Self.readScript(path: path), as: Theme?.self)
+                web.webView.appearance = original
+                return (current, other ?? nil, !isDark)
             }
-            guard let theme else {
+            guard let current = themes.current else {
                 CoreBridge.shared.log("WebThemeReader: no theme found for \(threadID) at \(path)")
                 reading.remove(threadID)
                 return
             }
             // Logged out (or in as someone else) while the page was read.
             guard ChatStore.shared.account?.id == account else { return }
-            CoreBridge.shared.log("WebThemeReader: \(threadID) colors \(theme.colors), emoji '\(theme.emoji)'")
-            struct ThemeParams: Encodable { let threadID: String; let colors: [String]; let emoji: String }
+            CoreBridge.shared.log("WebThemeReader: \(threadID) colors \(current.colors), emoji '\(current.emoji)'")
+            if current.colors.count == 1, let details = current.gradientDiagnostics, !details.isEmpty {
+                let signature = "\(threadID):\(details.joined(separator: "|"))"
+                if loggedGradientDiagnostics.insert(signature).inserted {
+                    CoreBridge.shared.log("WebThemeReader: \(threadID) gradient diagnostics \(details)")
+                }
+            }
+            // Which sample is which variant: the forced appearance's, or the web view's own.
+            let dark = themes.otherIsDark ? (themes.other?.colors ?? current.colors) : current.colors
+            let light = themes.otherIsDark ? current.colors : (themes.other?.colors ?? current.colors)
+            struct ThemeParams: Encodable {
+                let threadID: String
+                let colorsLight: [String]
+                let colorsDark: [String]
+                let emoji: String
+            }
             try await CoreBridge.shared.call(
-                "web.setThreadTheme", ThemeParams(threadID: threadID, colors: theme.colors, emoji: theme.emoji)
+                "web.setThreadTheme", ThemeParams(threadID: threadID, colorsLight: light, colorsDark: dark, emoji: current.emoji)
             )
         } catch {
             CoreBridge.shared.log("WebThemeReader: \(threadID) \(error)")
@@ -74,21 +104,54 @@ final class WebThemeReader {
         // Give the new chat time to replace the previous one, which has its own colors.
         await sleep(1500);
         const selector = '[role="main"] [style*="--chat-outgoing-message-bubble-background-color"]';
-        let el = null;
-        for (let i = 0; i < 20 && !(el = document.querySelector(selector)); i++) await sleep(500);
-        if (!el) return JSON.stringify(null);
+        let bubbles = [];
+        for (let i = 0; i < 20 && !(bubbles = Array.from(document.querySelectorAll(selector))).length; i++) await sleep(500);
+        if (!bubbles.length) return JSON.stringify(null);
 
         const toHex = color => {
+          if (!CSS.supports('color', color)) return null;
           const probe = document.createElement('div');
           probe.style.color = color;
           document.body.appendChild(probe);
           const value = getComputedStyle(probe).color;
           probe.remove();
           const m = value.match(/rgba?\(([^)]+)\)/);
-          if (!m) return null;
-          const parts = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-          if (parts.length < 3 || (parts.length >= 4 && parts[3] === 0)) return null;
-          return '#' + parts.slice(0, 3).map(n => Math.round(n).toString(16).padStart(2, '0')).join('');
+          if (m) {
+            const parts = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+            if (parts.length < 3 || (parts.length >= 4 && parts[3] === 0)) return null;
+            return '#' + parts.slice(0, 3).map(n => Math.round(n).toString(16).padStart(2, '0')).join('');
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 1;
+          const context = canvas.getContext('2d');
+          if (!context) return null;
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+          const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+          if (!alpha) return null;
+          return '#' + [red, green, blue].map(n => n.toString(16).padStart(2, '0')).join('');
+        };
+        const gradientColors = value => {
+          const colors = [];
+          const pattern = /#[0-9a-fA-F]{3,8}\b|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix|color)\(/gi;
+          let match;
+          while ((match = pattern.exec(value))) {
+            if (match[0].startsWith('#')) {
+              const color = toHex(match[0]);
+              if (color) colors.push(color);
+              continue;
+            }
+            let cursor = match.index + match[0].length;
+            let depth = 1;
+            for (; cursor < value.length && depth; cursor++) {
+              if (value[cursor] === '(') depth++;
+              else if (value[cursor] === ')') depth--;
+            }
+            const color = toHex(value.slice(match.index, cursor));
+            if (color) colors.push(color);
+            pattern.lastIndex = cursor;
+          }
+          return colors;
         };
 
         // The quick reaction is the rightmost button on the text box's line: an emoji image for a
@@ -115,19 +178,103 @@ final class WebThemeReader {
           emoji = quickEmoji();
         }
 
-        const colors = (() => {
-          const style = getComputedStyle(el);
-          const gradient = style.getPropertyValue('--chat-outgoing-message-background-gradient').trim();
-          if (gradient.includes('gradient(')) {
-            const stops = (gradient.match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g) || []).map(toHex).filter(Boolean);
-            // Messenger's default theme is this purple-blue gradient; keep the app's own color for it.
-            if (stops.join(',') === '#aa00ff,#0070f6') return [];
-            if (stops.length > 1) return stops;
+        const main = document.querySelector('[role="main"]');
+        // Gradients count only when they're on the outgoing bubbles themselves: one on an
+        // ancestor or on the container that declares the theme variables is the chat's
+        // wallpaper, and ones inside a bubble are decorations (overlays, cards).
+        // An element carrying the bubble color variable can be a container of several bubbles
+        // (and painted with the wallpaper): only the innermost ones are bubbles.
+        const nodes = new Set(bubbles.filter(el => !bubbles.some(other => other !== el && el.contains(other))));
+        const gradients = [];
+        for (const node of nodes) {
+          if (!node) continue;
+          const style = getComputedStyle(node);
+          const custom = style.getPropertyValue('--chat-outgoing-message-background-gradient').trim();
+          if (custom) gradients.push(custom);
+          if (style.backgroundImage && style.backgroundImage !== 'none') gradients.push(style.backgroundImage);
+          for (const pseudo of ['::before', '::after']) {
+            const image = getComputedStyle(node, pseudo).backgroundImage;
+            if (image && image !== 'none') gradients.push(image);
           }
-          const solid = toHex(style.getPropertyValue('--chat-outgoing-message-bubble-background-color').trim());
-          return solid ? [solid] : [];
-        })();
-        return JSON.stringify({ colors, emoji });
+        }
+        // The theme's own declaration, if the web app exposes it (the container's background
+        // image is the wallpaper, so only the variable is read from there).
+        for (const node of main.querySelectorAll('[style*="--chat-outgoing-message-background-gradient"]')) {
+          const custom = getComputedStyle(node).getPropertyValue('--chat-outgoing-message-background-gradient').trim();
+          if (custom) gradients.push(custom);
+        }
+        const gradientDiagnostics = gradients.filter(value => /gradient\(/i.test(value)).slice(0, 5);
+        for (const bubble of bubbles.slice(0, 3)) {
+          const style = getComputedStyle(bubble);
+          gradientDiagnostics.push([
+            'bubble',
+            style.getPropertyValue('--chat-outgoing-message-background-gradient').trim(),
+            style.backgroundImage,
+            style.getPropertyValue('--chat-outgoing-message-bubble-background-color').trim(),
+            style.backgroundColor
+          ].join(' | '));
+        }
+        for (const gradient of gradients) {
+            if (!/gradient\(/i.test(gradient)) continue;
+            // Semi-transparent overlays (hover / selection tints) aren't the theme.
+            if (/rgba\([^)]*,\s*0?\.\d+\s*\)|\/\s*0?\.\d+\s*\)/i.test(gradient)) continue;
+            let stops = gradientColors(gradient);
+            // A flat "gradient" (every stop the same color) isn't one either.
+            if (new Set(stops).size < 2) continue;
+            const direction = gradient.match(/linear-gradient\(\s*([^,]+)/i)?.[1].trim().toLowerCase();
+            if (direction === 'to top' || /^0(?:deg)?$/.test(direction || '')) stops = stops.reverse();
+            if (stops.length > 1) return JSON.stringify({ colors: stops, emoji, gradientDiagnostics });
+        }
+        // No bubble gradient: the web app paints gradient themes as solid interpolated colors,
+        // one per bubble. Sample the bubbles' colors — across the conversation's top and bottom
+        // too, so the outermost colors approximate the gradient's stops.
+        const sampleColors = () => {
+          const viewport = main.getBoundingClientRect();
+          const samples = bubbles.map(el => {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const color = toHex(style.getPropertyValue('--chat-outgoing-message-bubble-background-color').trim())
+              || toHex(style.backgroundColor);
+            return { top: rect.top, color, visible: rect.width > 0 && rect.height > 0 &&
+              rect.bottom > viewport.top && rect.top < viewport.bottom &&
+              rect.bottom > 0 && rect.top < innerHeight };
+          }).filter(sample => sample.visible && sample.color).sort((a, b) => a.top - b.top);
+          const stops = [];
+          for (const sample of samples) {
+            // Pure white or black is an unthemed element (an attachment card, a sticker's box).
+            if (sample.color === '#ffffff' || sample.color === '#000000') continue;
+            if (stops[stops.length - 1] !== sample.color) stops.push(sample.color);
+          }
+          return stops;
+        };
+        const colors = await (async () => {
+          const stops = sampleColors();
+          const scroller = (() => {
+            let best = null;
+            for (const el of main.querySelectorAll('div')) {
+              if (el.scrollHeight > el.clientHeight + 100 && el.clientHeight > 200) { best = el; break; }
+            }
+            return best;
+          })();
+          if (scroller && bubbles.length) {
+            const original = scroller.scrollTop;
+            for (const target of [0, scroller.scrollHeight]) {
+              scroller.scrollTop = target;
+              await sleep(700);
+              for (const color of sampleColors()) {
+                if (!stops.includes(color)) stops.push(color);
+              }
+            }
+            scroller.scrollTop = original;
+          }
+          if (stops.length > 5) {
+            return Array.from({ length: 5 }, (_, i) => stops[Math.round(i * (stops.length - 1) / 4)]);
+          }
+          // The default theme ("Classic") is a constant blue; sampled from it, that's not a
+          // custom color.
+          if (stops.length === 1 && ['#0099ff', '#0e92eb'].includes(stops[0])) return [];
+          return stops;
+        })();        return JSON.stringify({ colors, emoji, gradientDiagnostics });
         """#
     }
 }

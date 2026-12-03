@@ -38,6 +38,8 @@ type apiConversation struct {
 	// The chat's custom Messenger theme for outgoing bubbles: one CSS color, or several for a
 	// gradient (top to bottom of the visible chat). Empty for the default theme.
 	BubbleColors []string `json:"bubbleColors,omitempty"`
+	// The same, the dark variant's stops (when the theme has different ones).
+	BubbleColorsDark []string `json:"bubbleColorsDark,omitempty"`
 	// The chat's custom quick reaction emoji (the composer's like button). Empty for the default like.
 	QuickEmoji string `json:"quickEmoji,omitempty"`
 	// SnippetUnsent: the latest message was unsent by SnippetSenderID (so there's no snippet text).

@@ -410,21 +410,26 @@ final class ChatViewController: NSViewController {
         updateEmptyState()
         reload(scrollToBottom: true)
         guard let threadID else { return }
+        let encrypted = store.conversation(threadID)?.isEncrypted == true
+        // A chat whose theme arrived only as a sampled color: its row brings the theme's ID,
+        // and with it the catalog's real gradient stops.
+        if !encrypted, (store.conversation(threadID)?.bubbleColors?.count ?? 0) < 2 {
+            store.refreshTheme(threadID)
+        }
         themeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self, self.threadID == threadID else { return }
-            self.store.refreshTheme(threadID)
             Task { await WebThemeReader.shared.refresh(threadID: threadID) }
         }
         store.clearMarkedUnread(threadID)
         Notifier.shared.clear(threadID: threadID)
         compose.focus()
-        store.refreshTheme(threadID)
-        let encrypted = store.conversation(threadID)?.isEncrypted == true
         if encrypted {
             // Queued at once (the Activity window shows it), even while another chat is being
             // read; and before the first page, which then doesn't fetch the server's history
             // (the unencrypted past) ahead of the latest messages.
             WebHistoryImporter.shared.importHistory(threadID: threadID)
+        } else {
+            Task { await WebThemeReader.shared.refresh(threadID: threadID) }
         }
         openingThread = threadID
         Task {
@@ -435,16 +440,14 @@ final class ChatViewController: NSViewController {
                 reload(scrollToBottom: pendingReveal == nil)
                 markReadIfVisible()
             }
-            // The web app can refresh bubble colors and quick reactions for regular and
-            // encrypted chats alike.
-            await WebThemeReader.shared.refresh(threadID: threadID)
+            if encrypted { await WebThemeReader.shared.refresh(threadID: threadID) }
         }
     }
 
     /// The compose button shows the chat's quick reaction, tinted with its theme color (a
     /// gradient's lower color, which is the one next to the compose bar).
     private func updateComposeTheme() {
-        compose.setQuickReaction(lastConversation?.quickEmoji, tint: BubbleColors.theme(lastConversation?.bubbleColors).last)
+        compose.setQuickReaction(lastConversation?.quickEmoji, tint: BubbleColors.theme(lastConversation?.bubbleColors, dark: lastConversation?.bubbleColorsDark).last)
         updateMentionCandidates()
         updateRequestBar()
         updateProgressLine()
@@ -452,7 +455,7 @@ final class ChatViewController: NSViewController {
 
     /// The first read's progress in the chat's tint (the compose bar's).
     @objc private func updateProgressLine() {
-        progressLine.color = BubbleColors.theme(lastConversation?.bubbleColors).last ?? BubbleColors.outgoing
+        progressLine.color = BubbleColors.theme(lastConversation?.bubbleColors, dark: lastConversation?.bubbleColorsDark).last ?? BubbleColors.outgoing
         progressLine.setProgress(threadID.flatMap { WebHistoryImporter.shared.firstReadProgress($0) }, chat: threadID)
     }
 
@@ -664,7 +667,9 @@ final class ChatViewController: NSViewController {
         var layout = MessageCellView.Layout()
         layout.maxWidth = bubbleMaxWidth
         layout.isFirstInGroup = !continuesPrevious
-        layout.outgoingColors = BubbleColors.theme(conversation.bubbleColors)
+        let both = BubbleColors.pair(conversation.bubbleColors, conversation.bubbleColorsDark)
+        layout.outgoingColors = both.light
+        layout.outgoingColorsDark = both.dark
         layout.showsEditHistory = expandedEdits.contains(message.id)
         if conversation.isGroup && !message.isFromMe {
             let participant = store.participant(message.senderID, in: conversation.id)
@@ -912,7 +917,7 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
             return cell
         case .pollCard(let message, let poll):
             let cell = reuse("PollCard", sizing: sizing) { PollCardCellView() }
-            let theme = BubbleColors.theme(store.conversation(message.threadID)?.bubbleColors)
+            let theme = BubbleColors.theme(store.conversation(message.threadID)?.bubbleColors, dark: store.conversation(message.threadID)?.bubbleColorsDark)
             let color = message.isFromMe ? theme.first ?? BubbleColors.outgoing : BubbleColors.incoming
             let bubbles: PollBubblesView
             if !sizing, let shown = pollViews[message.id], shown.fits(outgoing: message.isFromMe, maxWidth: bubbleMaxWidth, questionColor: color) {
