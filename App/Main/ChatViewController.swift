@@ -568,33 +568,23 @@ final class ChatViewController: NSViewController {
     /// The compose bar, at the bottom of the chat's split view item; messages scroll under it
     /// with a soft edge, like Messages. A message request shows its Block / Delete / Accept bar
     /// there instead.
-    lazy var composeAccessory: NSSplitViewItemAccessoryViewController = Self.accessory(compose)
+    lazy var composeAccessory: SplitAccessory = SplitAccessory(compose)
 
     /// In a message request, instead of the compose bar: Block / Delete / Accept (+Requests).
-    lazy var requestAccessory: NSSplitViewItemAccessoryViewController = {
-        let accessory = Self.accessory(requestBar)
+    lazy var requestAccessory: SplitAccessory = {
+        let accessory = SplitAccessory(requestBar)
         accessory.isHidden = true
         return accessory
     }()
 
     /// Find in Chat's bar, at the top of the chat's split view item (hidden until used).
-    lazy var searchAccessory: NSSplitViewItemAccessoryViewController = {
+    lazy var searchAccessory: SplitAccessory = {
         searchBar.onChange = { [weak self] text in self?.searchChanged(text) }
         searchBar.onClose = { [weak self] in self?.endSearch() }
-        let accessory = Self.accessory(searchBar)
+        let accessory = SplitAccessory(searchBar)
         accessory.isHidden = true
         return accessory
     }()
-
-    private static func accessory(_ view: NSView) -> NSSplitViewItemAccessoryViewController {
-        let accessory = NSSplitViewItemAccessoryViewController()
-        accessory.view = view
-        accessory.automaticallyAppliesContentInsets = false
-        if #available(macOS 26.1, *) {
-            accessory.preferredScrollEdgeEffectStyle = .soft
-        }
-        return accessory
-    }
 
     // MARK: - Rows
 

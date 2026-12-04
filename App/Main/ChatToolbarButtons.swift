@@ -45,7 +45,7 @@ final class ChatToolbarButtons: NSView {
     private static let height: CGFloat = 36
     private static let buttonWidth: CGFloat = 38
 
-    private let glass = NSGlassEffectView()
+    private let glass = GlassBackgroundView()
     private let stack = NSStackView()
     private var buttons: [Kind: NSButton] = [:]
 

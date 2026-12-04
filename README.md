@@ -10,7 +10,7 @@ An unofficial, learning-purpose macOS client for Facebook Messenger with a nativ
 
 ## Download
 
-**[Download the latest version](https://github.com/gklka/Hermes/releases/latest)** (`Hermes-<version>.dmg`, under Assets). It needs macOS 26 or later, on an Apple silicon or Intel Mac.
+**[Download the latest version](https://github.com/gklka/Hermes/releases/latest)** (`Hermes-<version>.dmg`, under Assets). Published upstream releases require macOS 26 or later. This branch targets macOS 14 or later, on an Apple silicon or Intel Mac.
 
 1. Open the DMG and drag Hermes to Applications.
 2. Open Hermes. It's notarized by Apple, so it opens like any downloaded app.
@@ -82,6 +82,11 @@ AppKit UI (App/)  ──JSON over C calls──▶  Go core (Core/, static lib)
 ## Building
 
 Requires Xcode 26+ and Go (`brew install go`).
+
+The app, share extension, widget, and Go core target macOS 14. On macOS 14 and 15,
+blurred backgrounds and docked search/compose bars replace Liquid Glass and native split-view
+accessories. Newer macOS versions keep their native appearance. macOS 27-only App Intents,
+message entity indexing, and menu APIs are enabled automatically when building with its SDK.
 
 1. Create `Support/Signing.local.xcconfig` with your own bundle ID prefix and Apple developer team (see `Support/Signing.xcconfig`). Signing is automatic; with a free (personal) team, remove the communication notifications entitlement from `Support/Hermes.entitlements` (it needs a paid one; notifications then attach the sender's picture instead).
 2. Build the `Hermes` scheme. The "Build Go Core" phase runs `Support/build-core.sh`, which produces `Core/build/libmmcore.a` before Swift compiles.

@@ -36,7 +36,7 @@ final class IncomingCallPanel: NSPanel {
 
         let root = NSView()
         let shadow = PanelShadow()
-        let glass = NSGlassEffectView()
+        let glass = GlassBackgroundView(fallbackBlending: .behindWindow)
         glass.cornerRadius = Self.cornerRadius
         let background = NSView()
         glass.contentView = background

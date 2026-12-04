@@ -126,7 +126,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
 
     /// The search field, shown above the sidebar's list (which scrolls under it, like Messages),
     /// with the Requests header under it while the list shows message requests.
-    lazy var searchAccessory: NSSplitViewItemAccessoryViewController = {
+    lazy var searchAccessory: SplitAccessory = {
         searchField.placeholderString = "Search"
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
@@ -148,13 +148,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             requestsHeader.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
         updateRequestsHeader()
-        let accessory = NSSplitViewItemAccessoryViewController()
-        accessory.view = container
-        accessory.automaticallyAppliesContentInsets = false
-        if #available(macOS 26.1, *) {
-            accessory.preferredScrollEdgeEffectStyle = .soft
-        }
-        return accessory
+        return SplitAccessory(container)
     }()
 
     override func loadView() {

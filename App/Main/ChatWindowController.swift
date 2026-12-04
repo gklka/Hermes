@@ -26,12 +26,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private init(threadID: String) {
         self.threadID = threadID
         let split = NSSplitViewController()
-        let item = NSSplitViewItem(viewController: chat)
-        item.minimumThickness = 380
         // The compose bar sits at the bottom of the split view item, as in the main window.
-        item.addBottomAlignedAccessoryViewController(chat.composeAccessory)
-        item.addBottomAlignedAccessoryViewController(chat.requestAccessory)
-        item.addTopAlignedAccessoryViewController(chat.searchAccessory)
+        let item = NSSplitViewItem.docked(chat, top: [chat.searchAccessory], bottom: [chat.composeAccessory, chat.requestAccessory])
+        item.minimumThickness = 380
         split.addSplitViewItem(item)
 
         let window = NSWindow(
