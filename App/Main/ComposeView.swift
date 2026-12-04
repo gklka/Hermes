@@ -259,16 +259,17 @@ final class ComposeView: NSView, NSTextViewDelegate {
         .foregroundColor: NSColor.labelColor,
     ]
 
-    /// People who can be tagged by typing @ (a group chat's members); empty: no tagging.
+    /// People or the group that can be tagged by typing @. Empty means tagging is unavailable.
     var mentionCandidates: [MentionCandidate] = [] {
         didSet {
             if mentionCandidates != oldValue { updateMentionPicker() }
         }
     }
     private let mentionPicker = MentionPicker()
+    private var isEditingMessage = false
     /// The "@name" being typed, which a pick replaces.
     private var mentionQueryRange: NSRange?
-    /// Marks a tag in the field ("@Anna"), with the person's ID.
+    /// Marks a tag in the field with the person's ID, or an empty string for @everyone.
     private static let mentionKey = NSAttributedString.Key("HermesMention")
     private static let mentionFont = NSFont.boldSystemFont(ofSize: 14)
 
@@ -462,7 +463,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
         }
     }
 
-    /// The typed text (see `text`) and the people tagged in it.
+    /// The typed text (see `text`) and its tags.
     private func composed() -> (text: String, mentions: [Mention]) {
         let storage = textView.attributedString()
         var result = ""
@@ -478,7 +479,8 @@ final class ComposeView: NSView, NSTextViewDelegate {
             let part = (storage.string as NSString).substring(with: range)
                 .replacingOccurrences(of: Self.attachmentCharacter, with: "")
             if afterLink, let first = part.first, !first.isWhitespace { result += " " }
-            if let userID = attributes[Self.mentionKey] as? String, !part.isEmpty {
+            if let identifier = attributes[Self.mentionKey] as? String, !part.isEmpty {
+                let userID = identifier.isEmpty ? nil : identifier
                 let offset = result.utf16.count
                 // A tag split into runs (by other attributes) stays one.
                 if let last = mentions.last, last.userID == userID, last.offset + last.length == offset {
@@ -611,6 +613,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
     }
 
     private func showPollPanel(_ mode: ComposePollPanel.Mode, placeholder text: String) {
+        hideMentionPicker()
         pollPanel.start(mode)
         pollPanel.isHidden = false
         pollSeparator.isHidden = false
@@ -623,6 +626,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
     /// Back to a message (✕, Escape, or the poll was sent).
     func endPoll() {
         guard isMakingPoll else { return }
+        hideMentionPicker()
         pollPanel.isHidden = true
         pollSeparator.isHidden = true
         textTopToPoll.isActive = false
@@ -705,6 +709,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
 
     /// Puts a sent message's text in the field to edit it; Return saves, Escape cancels.
     func showEditing(_ text: String) {
+        isEditingMessage = true
         self.text = text
         showBanner("Editing message")
         textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
@@ -718,6 +723,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
     }
 
     func hideReply() {
+        isEditingMessage = false
         guard !replyBanner.isHidden else { return }
         setBanner(open: false) { [weak self] in
             self?.replyBanner.isHidden = true
@@ -778,6 +784,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
         // The tags' places in the trimmed text.
         let leading = text.isEmpty ? 0 : (composed.text as NSString).range(of: text).location
         let mentions = composed.mentions.compactMap { mention -> Mention? in
+            if mention.userID == nil, !mentionCandidates.contains(.everyone) { return nil }
             let offset = mention.offset - leading
             guard offset >= 0, offset + mention.length <= text.utf16.count else { return nil }
             return Mention(offset: offset, length: mention.length, userID: mention.userID)
@@ -787,22 +794,26 @@ final class ComposeView: NSView, NSTextViewDelegate {
         delegate?.composeView(self, send: text, mentions: mentions, attachments: attachments)
     }
 
-    // MARK: - Tagging people
+    // MARK: - Mentions
 
-    /// Opens, updates or closes the list of people for the "@name" before the insertion point.
+    /// Opens, updates or closes the list of suggestions for the "@" before the insertion point.
     private func updateMentionPicker() {
         guard !mentionCandidates.isEmpty, let window, let query = mentionQuery() else {
             hideMentionPicker()
             return
         }
-        let matches = Self.matches(mentionCandidates, query: query.text)
+        // The edit and poll actions carry plain text.
+        let available = isEditingMessage || isMakingPoll ? mentionCandidates.filter { !$0.isEveryone } : mentionCandidates
+        let matches = Self.matches(available, query: query.text)
         guard !matches.isEmpty else {
             hideMentionPicker()
             return
         }
         mentionQueryRange = query.range
         let anchor = textView.firstRect(forCharacterRange: NSRange(location: query.range.location, length: 1), actualRange: nil)
-        mentionPicker.show(matches, above: anchor, in: window)
+        let defaultSelection = query.text.caseInsensitiveCompare(MentionCandidate.everyone.name) == .orderedSame
+            ? MentionCandidate.everyone : matches.first { !$0.isEveryone }
+        mentionPicker.show(matches, above: anchor, in: window, defaultSelection: defaultSelection)
     }
 
     private func hideMentionPicker() {
@@ -849,7 +860,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
         }
     }
 
-    /// Replaces the "@name" being typed with the person's tag and a space.
+    /// Replaces the "@name" being typed with the chosen tag and a space.
     private func insertMention(_ candidate: MentionCandidate) {
         guard let range = mentionQueryRange, let storage = textView.textStorage, NSMaxRange(range) <= storage.length else { return }
         hideMentionPicker()

@@ -32,6 +32,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     var lastActivity: Int64
     var unreadCount: Int
     var isGroup: Bool
+    var supportsEveryoneMention: Bool?
     var isEncrypted: Bool
     var isMuted: Bool
     var isMarketplace: Bool
@@ -42,6 +43,10 @@ struct Conversation: Codable, Identifiable, Hashable {
     /// The chat's custom Messenger theme for outgoing bubbles: one color, or several for a
     /// gradient (top to bottom of the visible chat). Nil for the default theme.
     var bubbleColors: [String]?
+    /// The dark variant's colors, when the theme has different ones.
+    var bubbleColorsDark: [String]?
+    /// The theme's background and incoming bubble colors; nil for themes without any.
+    var theme: ChatTheme?
     /// The chat's custom quick reaction emoji (the like button). Nil for the default like.
     var quickEmoji: String?
     /// Pinned messages' IDs, newest pin first (synced from Messenger).
@@ -50,6 +55,23 @@ struct Conversation: Codable, Identifiable, Hashable {
     var lastActivityDate: Date { Date(timeIntervalSince1970: TimeInterval(lastActivity) / 1000) }
 
     var isRequest: Bool { requestList != nil }
+}
+
+/// What a chat's Messenger theme shows besides the outgoing bubbles, per appearance.
+struct ChatTheme: Codable, Hashable {
+    struct Variant: Codable, Hashable {
+        /// The background picture: a signed CDN link that expires after a few days. The ID stays
+        /// the same, so the downloaded file is kept by it.
+        var backgroundID: String?
+        var backgroundURL: String?
+        /// Fill around (and before) the picture, "#rrggbb" top to bottom.
+        var backgroundColors: [String]?
+        /// The incoming bubbles' colors and text color.
+        var incomingColors: [String]?
+        var incomingTextColor: String?
+    }
+    var light: Variant
+    var dark: Variant
 }
 
 /// Messenger's two lists of message requests (the tabs of its Requests page).
@@ -243,6 +265,17 @@ struct StateEvent: Decodable {
     let state: ConnectionState
     let account: Account?
     let error: String?
+}
+
+/// A live encrypted Messenger call notification. The ID stays the same when the call ends.
+struct IncomingCallEvent: Decodable {
+    let id: String
+    let threadID: String
+    let callerID: String
+    let isVideo: Bool
+    /// Milliseconds since epoch.
+    let timestamp: Int64
+    let isRinging: Bool
 }
 
 struct MessageRemovedEvent: Decodable {

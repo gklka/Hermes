@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/xml"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
+	waTypes "go.mau.fi/whatsmeow/types"
 )
 
 // MARK: - Calls in encrypted chats
@@ -34,6 +36,44 @@ type callNotification struct {
 	} `xml:"call_event"`
 }
 
+const (
+	incomingCallWindow    = 30 * time.Second
+	incomingCallClockSkew = 5 * time.Second
+)
+
+// incomingCallEvent selects fresh call signals and uses the starting notification's ID for
+// the entire call. Message history is stored separately, including calls received while offline.
+func (n callNotification) incomingCallEvent(selfID string, now time.Time) (apiIncomingCallEvent, bool) {
+	e := n.Event
+	if e.Time <= 0 || e.Time > now.Add(incomingCallClockSkew).UnixMilli() || e.Time < now.Add(-incomingCallWindow).UnixMilli() {
+		return apiIncomingCallEvent{}, false
+	}
+	thread, err := waTypes.ParseJID(e.JID)
+	if err != nil || thread.User == "" {
+		return apiIncomingCallEvent{}, false
+	}
+	actor, actorErr := waTypes.ParseJID(e.Actor)
+	id := e.ParentID
+	switch e.Type {
+	case callStarted:
+		if n.ID == "" || e.ParentID != "" || selfID == "" || actorErr != nil || actor.User == "" || actor.User == selfID ||
+			(e.CallType != "voice" && e.CallType != "video") {
+			return apiIncomingCallEvent{}, false
+		}
+		id = n.ID
+	case callEnded, callMissed, "declined":
+		if id == "" {
+			return apiIncomingCallEvent{}, false
+		}
+	default:
+		return apiIncomingCallEvent{}, false
+	}
+	return apiIncomingCallEvent{
+		ID: id, ThreadID: thread.User, CallerID: actor.User, IsVideo: e.CallType == "video",
+		Timestamp: e.Time, IsRinging: e.Type == callStarted,
+	}, true
+}
+
 // handleCallNotification stores the call as a message (its ID is the starting notification's),
 // and updates it when the call ends.
 func (c *Core) handleCallNotification(node string) {
@@ -41,6 +81,9 @@ func (c *Core) handleCallNotification(node string) {
 	if err := xml.Unmarshal([]byte(node), &n); err != nil || n.Event.JID == "" {
 		c.log.Debug().Err(err).Msg("Unreadable call notification")
 		return
+	}
+	if event, ok := n.incomingCallEvent(c.selfID(), time.Now()); ok {
+		emitEvent("incomingCall", event)
 	}
 	e := n.Event
 	user := func(jid string) string { return strings.SplitN(jid, "@", 2)[0] }

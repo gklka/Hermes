@@ -177,7 +177,6 @@ final class ChatStore {
         typingTimers.values.forEach { $0.invalidate() }
         typingTimers = [:]
         presence = [:]
-        themesRefreshed = []
         markedUnread = []
         downloadedFiles = [:]
         unseenReactions = [:]
@@ -247,6 +246,21 @@ final class ChatStore {
         fetchThreadExtras(threadID)
     }
 
+    private var themesRefreshed: Set<String> = []
+
+    /// Asks for the chat's thread row, whose theme ID lets the catalog's real gradient stops
+    /// replace whatever a web read sampled. Once per chat per session.
+    func refreshTheme(_ threadID: String) {
+        guard themesRefreshed.insert(threadID).inserted else { return }
+        Task {
+            do {
+                try await core.call("threads.refreshTheme", ThreadParams(threadID: threadID))
+            } catch {
+                themesRefreshed.remove(threadID)
+            }
+        }
+    }
+
     /// Threads this session has already asked Messenger for extra data (active polls).
     private var fetchedExtras: Set<String> = []
 
@@ -280,21 +294,6 @@ final class ChatStore {
         await loadPage(threadID, before: nil)
         fetchedExtras.remove(threadID)
         fetchThreadExtras(threadID)
-    }
-
-    private var themesRefreshed: Set<String> = []
-
-    /// Fetches the chat's theme colors and quick reaction once per session; the core stores
-    /// them with the chat (a conversations change follows if they changed).
-    func refreshTheme(_ threadID: String) {
-        guard themesRefreshed.insert(threadID).inserted else { return }
-        Task {
-            do {
-                try await core.call("threads.refreshTheme", ThreadParams(threadID: threadID))
-            } catch {
-                themesRefreshed.remove(threadID)
-            }
-        }
     }
 
     /// Lets loadOlderMessages try again after it found the start (more history may have been
@@ -758,6 +757,10 @@ final class ChatStore {
             guard let message = core.decodeEvent(ChatMessage.self, from: payload) else { return }
             upsert(message)
             messageEvents.send(message)
+
+        case "incomingCall":
+            guard let account, let event = core.decodeEvent(IncomingCallEvent.self, from: payload) else { return }
+            if !event.isRinging || event.callerID != account.id { CallManager.shared.handle(event) }
 
         case "reaction":
             guard let event = core.decodeEvent(ReactionEvent.self, from: payload) else { return }
