@@ -10,7 +10,7 @@ An unofficial, learning-purpose macOS client for Facebook Messenger with a nativ
 
 ## Download
 
-**[Download the latest version](https://github.com/gklka/Hermes/releases/latest)** (`Hermes-<version>.dmg`, under Assets). Published upstream releases require macOS 26 or later. This branch targets macOS 14 or later, on an Apple silicon or Intel Mac.
+**[Download the latest version](https://github.com/gklka/Hermes/releases/latest)** (`Hermes-<version>.dmg`, under Assets). It needs macOS 14 or later, on an Apple silicon or Intel Mac.
 
 1. Open the DMG and drag Hermes to Applications.
 2. Open Hermes. It's notarized by Apple, so it opens like any downloaded app.
