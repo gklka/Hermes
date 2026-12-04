@@ -75,6 +75,9 @@ final class CallWindowController: NSWindowController, NSWindowDelegate {
         titleObservation = nil
         // Leaving the page hangs up.
         webView?.load(URLRequest(url: URL(string: "about:blank")!))
+        webView?.uiDelegate = nil
+        webView?.removeFromSuperview()
+        webView = nil
         onClose?()
     }
 }

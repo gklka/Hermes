@@ -224,7 +224,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// Shows feedback immediately, then loads the actual restore page as a visible document.
     func showRestore(preferredThreadID: String? = nil) {
         // The existing web call dialog must stay on its current page.
-        guard !CallManager.shared.isInCall else { return }
+        guard !CallManager.shared.isInCall, !CallManager.shared.blocksWebNavigation else { return }
         if window?.isVisible == true {
             showWindow(nil)
             return
@@ -516,6 +516,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         let waiting = busyWaiters
         busyWaiters = []
         waiting.forEach { $0.continuation.resume(throwing: CancellationError()) }
+        CallManager.shared.endSession()
         suspendNow()
         if deletingData {
             await deleteData()
@@ -628,7 +629,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
                                 foregroundCache: Bool = false, shouldStart: () -> Bool = { true },
                                 _ body: () async throws -> T) async throws -> T {
         let session = self.session
-        if isBusy || restoreOwnsPage {
+        if isBusy || restoreOwnsPage || CallManager.shared.blocksWebNavigation {
             if prioritizing, !foregroundCache, foregroundCacheActive, !Task.isCancelled {
                 WebHistoryImporter.shared.yieldToRestore()
             }
@@ -680,7 +681,8 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
                 // Swift cancellation releases the lease, but JavaScript in the page can still be scrolling.
                 suspendNow()
                 needsBackgroundListener = true
-            } else if parks, !foregroundCache, busyWaiters.isEmpty, !CallManager.shared.isInCall {
+            } else if parks, !foregroundCache, busyWaiters.isEmpty, !CallManager.shared.isInCall,
+                      !CallManager.shared.blocksWebNavigation {
                 await park()
             }
         }
@@ -700,13 +702,18 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         }
     }
 
+    /// A call took or released the page: queued work can go on once it's released.
+    func callStateChanged() {
+        if !isBusy { advanceQueue() }
+    }
+
     private func advanceQueue() {
         if !restoreOwnsPage, !CallManager.shared.isInCall,
            pagePurpose == .restore || (pagePurpose == .cache && cachePanel?.isVisible != true) {
             suspendNow()
             needsBackgroundListener = true
         }
-        if !restoreOwnsPage, !busyWaiters.isEmpty {
+        if !restoreOwnsPage, !CallManager.shared.blocksWebNavigation, !busyWaiters.isEmpty {
             isBusy = true
             busyWaiters.removeFirst().continuation.resume()
         } else {
@@ -733,7 +740,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// `fresh`: if the page is already there, it's loaded again (a chat scrolled through by an
     /// earlier reader can stop loading older messages).
     func navigate(toPath path: String, fresh: Bool = false) async throws {
-        guard let webView = liveWebView else { throw CancellationError() }
+        guard let webView = liveWebView, !CallManager.shared.blocksWebNavigation else { throw CancellationError() }
         if path.contains("/requests/t/") {
             try await openRequest(path, fresh: fresh)
             return
@@ -849,6 +856,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     }
 
     func reloadPage() async {
+        guard !CallManager.shared.blocksWebNavigation else { return }
         try? await loadAndWait(Self.messagesURL)
     }
 
@@ -948,6 +956,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === liveWebView else { return }
+        CallManager.shared.webPageDidTerminate()
         finishNavigation(loaded: false)
         cancelScripts()
         if pagePurpose == .background || window?.isVisible == true || cachePanel?.isVisible == true {

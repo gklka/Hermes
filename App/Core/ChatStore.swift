@@ -758,6 +758,10 @@ final class ChatStore {
             upsert(message)
             messageEvents.send(message)
 
+        case "incomingCall":
+            guard let account, let event = core.decodeEvent(IncomingCallEvent.self, from: payload) else { return }
+            if !event.isRinging || event.callerID != account.id { CallManager.shared.handle(event) }
+
         case "reaction":
             guard let event = core.decodeEvent(ReactionEvent.self, from: payload) else { return }
             // Also in the chat on screen, which marks it read (ChatViewController), so the
