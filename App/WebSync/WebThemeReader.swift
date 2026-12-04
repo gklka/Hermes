@@ -40,9 +40,12 @@ final class WebThemeReader {
                 let incoming: String?
                 let incomingText: String?
                 let gradientDiagnostics: [String]?
+                /// Whether the page was in dark mode: Facebook's own appearance setting can keep
+                /// it dark (or light) whatever the web view's appearance.
+                let dark: Bool?
             }
             let themes = try await web.withExclusiveAccess(shouldStart: { web.isChatShown?(threadID) ?? true }) {
-                () async throws -> (current: Theme?, other: Theme?, otherIsDark: Bool) in
+                () async throws -> (current: Theme?, other: Theme?, viewWasDark: Bool) in
                 // Closed while it waited for the page (clicking through chats): not needed now,
                 // it's read when the chat is opened again.
                 guard web.isChatShown?(threadID) ?? true else { throw CancellationError() }
@@ -58,7 +61,7 @@ final class WebThemeReader {
                 try? await Task.sleep(for: .seconds(2.5))
                 let other = try? await web.evaluate(Self.readScript(path: path), as: Theme?.self)
                 page.appearance = original
-                return (current, other ?? nil, !isDark)
+                return (current, other ?? nil, isDark)
             }
             guard let current = themes.current else {
                 CoreBridge.shared.log("WebThemeReader: no theme found for \(threadID) at \(path)")
@@ -74,9 +77,17 @@ final class WebThemeReader {
                     CoreBridge.shared.log("WebThemeReader: \(threadID) gradient diagnostics \(details)")
                 }
             }
-            // Which sample is which variant: the forced appearance's, or the web view's own.
-            let darkTheme = themes.otherIsDark ? (themes.other ?? current) : current
-            let lightTheme = themes.otherIsDark ? current : (themes.other ?? current)
+            // Which sample is which variant: what the page says it rendered (the web view's
+            // appearance otherwise). A variant the page never showed keeps the theme's bubble
+            // colors but not its incoming colors: those are the other mode's grays.
+            var light: Theme?
+            var dark: Theme?
+            if current.dark ?? themes.viewWasDark { dark = current } else { light = current }
+            if let other = themes.other, !other.colors.isEmpty {
+                if other.dark ?? !themes.viewWasDark { dark = dark ?? other } else { light = light ?? other }
+            }
+            let lightColors = (light ?? dark ?? current).colors
+            let darkColors = (dark ?? light ?? current).colors
             struct ThemeParams: Encodable {
                 let threadID: String
                 let colorsLight: [String]
@@ -90,9 +101,9 @@ final class WebThemeReader {
             try await CoreBridge.shared.call(
                 "web.setThreadTheme",
                 ThemeParams(
-                    threadID: threadID, colorsLight: lightTheme.colors, colorsDark: darkTheme.colors,
-                    incomingLight: lightTheme.incoming ?? "", incomingDark: darkTheme.incoming ?? "",
-                    incomingTextLight: lightTheme.incomingText ?? "", incomingTextDark: darkTheme.incomingText ?? "",
+                    threadID: threadID, colorsLight: lightColors, colorsDark: darkColors,
+                    incomingLight: light?.incoming ?? "", incomingDark: dark?.incoming ?? "",
+                    incomingTextLight: light?.incomingText ?? "", incomingTextDark: dark?.incomingText ?? "",
                     emoji: current.emoji
                 )
             )
@@ -149,6 +160,22 @@ final class WebThemeReader {
             incoming: toHex(style.getPropertyValue('--chat-incoming-message-bubble-background-color').trim()) || '',
             incomingText: toHex(style.getPropertyValue('--chat-incoming-message-text-color').trim()) || ''
           };
+        };
+        // The mode the page rendered in: Facebook marks it on the root element; otherwise the
+        // page's background tells.
+        const pageIsDark = () => {
+          const root = document.documentElement.classList;
+          if (root.contains('__fb-dark-mode')) return true;
+          if (root.contains('__fb-light-mode')) return false;
+          const hex = toHex(getComputedStyle(document.body).backgroundColor);
+          if (!hex) return null;
+          const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.4;
+        };
+        // A gray with no hue (the mode's neutral bubble or background) isn't a theme color.
+        const isNeutral = hex => {
+          const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+          return Math.max(r, g, b) - Math.min(r, g, b) < 16;
         };
         const gradientColors = value => {
           const colors = [];
@@ -242,7 +269,7 @@ final class WebThemeReader {
             if (new Set(stops).size < 2) continue;
             const direction = gradient.match(/linear-gradient\(\s*([^,]+)/i)?.[1].trim().toLowerCase();
             if (direction === 'to top' || /^0(?:deg)?$/.test(direction || '')) stops = stops.reverse();
-            if (stops.length > 1) return JSON.stringify({ colors: stops, emoji, ...incomingTheme(), gradientDiagnostics });
+            if (stops.length > 1) return JSON.stringify({ colors: stops, emoji, ...incomingTheme(), gradientDiagnostics, dark: pageIsDark() });
         }
         // No bubble gradient: the web app paints gradient themes as solid interpolated colors,
         // one per bubble. Sample the bubbles' colors — across the conversation's top and bottom
@@ -286,6 +313,13 @@ final class WebThemeReader {
             }
             scroller.scrollTop = original;
           }
+          // Neutral grays come from unthemed outgoing elements (in dark mode, #252728): left
+          // out when the theme has a hue.
+          if (stops.some(color => !isNeutral(color))) {
+            for (let i = stops.length - 1; i >= 0; i--) if (isNeutral(stops[i])) stops.splice(i, 1);
+          }
+          // Sampling across the chat can come back to a color seen before; a theme's stops don't.
+          for (let i = stops.length - 1; i > 0; i--) if (stops.indexOf(stops[i]) < i) stops.splice(i, 1);
           if (stops.length > 5) {
             return Array.from({ length: 5 }, (_, i) => stops[Math.round(i * (stops.length - 1) / 4)]);
           }
@@ -294,7 +328,7 @@ final class WebThemeReader {
           if (stops.length === 1 && ['#0099ff', '#0e92eb'].includes(stops[0])) return [];
           return stops;
         })();
-        return JSON.stringify({ colors, emoji, ...incomingTheme(), gradientDiagnostics });
+        return JSON.stringify({ colors, emoji, ...incomingTheme(), gradientDiagnostics, dark: pageIsDark() });
         """#
     }
 }

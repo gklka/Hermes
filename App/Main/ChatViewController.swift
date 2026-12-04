@@ -434,7 +434,9 @@ final class ChatViewController: NSViewController {
         if !encrypted, (store.conversation(threadID)?.bubbleColors?.count ?? 0) < 2 {
             store.refreshTheme(threadID)
         }
-        themeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        // A theme changed on another device while the chat stays open. Each read drives the
+        // hidden Messenger page (opening and scrolling the chat), so not often.
+        themeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
             guard let self, self.threadID == threadID else { return }
             Task { await WebThemeReader.shared.refresh(threadID: threadID) }
         }
