@@ -48,7 +48,7 @@ final class WebHistoryImporter {
 
     private struct CacheRun: Codable {
         var id = UUID()
-        var revision: Int? = 6
+        var revision: Int? = 9
         var paused = false
         var pauseReason: String?
         var consecutivePageFailures: Int?
@@ -68,11 +68,7 @@ final class WebHistoryImporter {
         func open(path: String, accountID: String) async throws -> SafariJavaScript.CacheTab {
             if let tab {
                 if self.path != path {
-                    do { try await tab.navigate(to: path) }
-                    catch {
-                        await close()
-                        throw error
-                    }
+                    try await tab.navigate(to: path)
                 }
                 self.path = path
                 return tab
@@ -80,6 +76,9 @@ final class WebHistoryImporter {
             let opened = try await SafariJavaScript.openCache(path: path, accountID: accountID)
             tab = opened
             self.path = path
+            // Keep the reference before claiming the route. If Messenger is still redirecting,
+            // the retry can repair this same tab instead of closing it and flashing another.
+            try await opened.claimInitial()
             try Task.checkCancellation()
             return opened
         }
@@ -89,6 +88,19 @@ final class WebHistoryImporter {
             tab = nil
             path = nil
             await owned?.close()
+        }
+
+        /// A Safari tab can lose its route while Messenger is switching chats. Restore the
+        /// route in the existing Hermes-owned window; repeated close/reopen retries made the
+        /// window flash and could race Messenger's own page transitions.
+        func restart(path: String, accountID: String) async throws -> SafariJavaScript.CacheTab {
+            if let tab {
+                CoreBridge.shared.log("WebHistoryImporter: recovering the encrypted chat route in the existing Safari cache window")
+                try await tab.recover(path: path)
+                self.path = path
+                return tab
+            }
+            return try await open(path: path, accountID: accountID)
         }
     }
 
@@ -119,7 +131,7 @@ final class WebHistoryImporter {
     /// Whether the encrypted chats need restoring with the PIN: the last import that found out
     /// couldn't show a chat's history (the chat list shows a banner for it). Posts activityDidChange.
     private(set) var isRestoreNeeded = false
-    /// Chats whose newest messages were imported since launch (opening them again doesn't).
+    /// Chats already tried for the startup restore check.
     private var done: Set<String> = []
     /// Waiting to be imported, the next first.
     private var queue: [Job] = []
@@ -174,6 +186,11 @@ final class WebHistoryImporter {
         var coverage: [String: Coverage] = [:]
         /// Chats whose start the web app showed: there's nothing older to read.
         var reachedStart: Set<String> = []
+        /// A start verified in a prior pass. Kept when Cache All starts a fresh pass so a later
+        /// Safari stall doesn't discard proof that Hermes already has the full history.
+        var verifiedStart: Set<String>? = []
+        /// Chats whose server history is exhausted (including the unencrypted past of E2EE chats).
+        var serverReachedStart: Set<String>? = []
         var checkedOlderStart: Bool? = true
         var pagingVersion: Int? = 1
     }
@@ -194,18 +211,24 @@ final class WebHistoryImporter {
         if saved.checkedOlderStart != true {
             // Earlier builds could infer an end from a single newly rendered row.
             saved.reachedStart.removeAll()
+            saved.verifiedStart = []
             saved.coverage = saved.coverage.filter { $0.value.oldest < $0.value.newest }
             saved.checkedOlderStart = true
         }
         if saved.pagingVersion != 1 {
             saved.reachedStart.removeAll()
+            saved.verifiedStart = []
             saved.pagingVersion = 1
+        }
+        if saved.verifiedStart == nil {
+            saved.verifiedStart = saved.reachedStart
         }
         cache = UserDefaults.standard.data(forKey: Self.cacheKey)
             .flatMap { try? JSONDecoder().decode(CacheRun.self, from: $0) }
-        if var previous = cache, previous.revision != 6 {
+        deferredRefresh = Set(UserDefaults.standard.stringArray(forKey: Self.deferredRefreshKey) ?? [])
+        if var previous = cache, previous.revision != 9 {
             previous.discovered = false
-            previous.revision = 6
+            previous.revision = 9
             cache = previous
         }
     }
@@ -219,6 +242,12 @@ final class WebHistoryImporter {
     }
 
     private static let pendingKey = Accounts.defaultsKey("WebHistoryImporterPending")
+    private static let deferredRefreshKey = Accounts.defaultsKey("WebHistoryImporterDeferredRefresh")
+    private var deferredRefresh = Set<String>()
+
+    private func saveDeferredRefresh() {
+        UserDefaults.standard.set(deferredRefresh.sorted(), forKey: Self.deferredRefreshKey)
+    }
 
     private func savePending() {
         let openJobs = currentIsCacheJob ? [] : current.map { [$0] } ?? []
@@ -359,7 +388,7 @@ final class WebHistoryImporter {
     func receivedVisibleHistory(threadID: String) {
         needsRestore.remove(threadID)
         isRestoreNeeded = !needsRestore.isEmpty
-        saved.reachedStart.remove(threadID)
+        clearReachedStart(threadID)
         stateChanged(threadID)
     }
 
@@ -370,6 +399,8 @@ final class WebHistoryImporter {
         needsRestore = []
         isRestoreNeeded = false
         done = []
+        deferredRefresh = []
+        UserDefaults.standard.removeObject(forKey: Self.deferredRefreshKey)
         queue = []
         current = nil
         currentIsCacheJob = false
@@ -398,28 +429,86 @@ final class WebHistoryImporter {
 
     /// The chat was opened: what's new in it is imported next.
     func importHistory(threadID: String) {
-        guard !DemoMode.isOn, !done.contains(threadID), current?.threadID != threadID else { return }
-        if hasCompleteCache(threadID, lastActivity: ChatStore.shared.conversation(threadID)?.lastActivity ?? .max) {
-            return
-        }
+        guard !DemoMode.isOn else { return }
+        // A background check of this chat is only a small batch. If the user opens it while
+        // that check is running, stop the background work and replace it with an open-chat read.
+        if current?.threadID == threadID, current?.opened == true { return }
+        yieldBackgroundWorkToChatOpen()
+        if deferredRefresh.remove(threadID) != nil { saveDeferredRefresh() }
+        // Sidebar and live E2EE activity can both lag the server. Check Messenger directly when
+        // a chat is opened, even if its cached stretch was complete on the previous visit.
+        done.remove(threadID)
         enqueueFirst(Job(threadID: threadID, mode: .latest))
     }
 
-    private func hasCompleteCache(_ threadID: String, lastActivity: Int64) -> Bool {
-        guard saved.reachedStart.contains(threadID), let coverage = saved.coverage[threadID] else { return false }
-        let latestLocal = ChatStore.shared.messages(in: threadID).last?.timestamp ?? 0
-        return lastActivity <= max(coverage.newest, latestLocal)
+    /// Let a user-opened chat take the history queue and WebView before background work.
+    private func yieldBackgroundWorkToChatOpen() {
+        cacheDiscovery?.cancel()
+        if currentIsCacheJob {
+            // The cache job stays at the front of its saved checkpoint when cancelled.
+            cacheImport?.cancel()
+            return
+        }
+        guard let current, !current.opened, !currentStopped else { return }
+        currentStopped = true
+        CoreBridge.shared.log("WebHistoryImporter: yielding background import for an opened chat")
+        // The collect script checks this flag and exits its current page read.
+        Task { _ = try? await WebSyncController.shared.evaluate("window.__mmImportStop = true; return JSON.stringify(true)", as: Bool.self) }
+    }
+
+    /// A sidebar scan found activity newer than the locally cached stretch. Re-read just those
+    /// private chats, and retry deferred chats, unless opening them in the hidden page could clear
+    /// an unread state.
+    func refreshLatest(threadIDs: [String]) {
+        guard !DemoMode.isOn else { return }
+        var candidates = threadIDs
+        var seen = Set(threadIDs)
+        candidates += deferredRefresh.sorted().filter { seen.insert($0).inserted }
+        for threadID in candidates.reversed() {
+            guard let chat = ChatStore.shared.conversation(threadID), chat.isEncrypted,
+                  !chat.isGroup, !chat.isRequest, saved.coverage[threadID] != nil,
+                  !needsRestore.contains(threadID), current?.threadID != threadID,
+                  !queue.contains(where: { $0.threadID == threadID }) else { continue }
+            let latestLocal = ChatStore.shared.messages(in: threadID).last?.timestamp ?? 0
+            if latestLocal > 0, latestLocal >= chat.lastActivity {
+                if deferredRefresh.remove(threadID) != nil { saveDeferredRefresh() }
+                continue
+            }
+            let readWatermark = chat.participants.first(where: { $0.id == ChatStore.shared.account?.id })?.readWatermark ?? 0
+            if chat.unreadCount > 0 || (readWatermark > 0 && chat.lastActivity > readWatermark),
+               WebSyncController.shared.isChatShown?(threadID) != true {
+                deferredRefresh.insert(threadID)
+                saveDeferredRefresh()
+                continue
+            }
+            if deferredRefresh.remove(threadID) != nil { saveDeferredRefresh() }
+            done.remove(threadID)
+            retryAt[threadID] = nil
+            queue.insert(Job(threadID: threadID, mode: .latest, opened: false), at: 0)
+            stateChanged(threadID)
+        }
+        runQueue()
     }
 
     /// The chat's stored messages were thrown away (Refresh): its history is read again from the
     /// newest message back.
     func reimport(threadID: String) {
         saved.coverage[threadID] = nil
-        saved.reachedStart.remove(threadID)
+        clearReachedStart(threadID)
         done.remove(threadID)
+        deferredRefresh.remove(threadID)
+        saveDeferredRefresh()
         oldest[threadID] = nil
         // Also while it's being read: it's read again after that.
         enqueueFirst(Job(threadID: threadID, mode: .latest))
+    }
+
+    /// A resync deletes the locally cached server pages, so the all-chat cache must fetch them
+    /// again on its next run.
+    func serverHistoryWasReset(_ threadID: String) {
+        var reachedStart = saved.serverReachedStart ?? []
+        guard reachedStart.remove(threadID) != nil else { return }
+        saved.serverReachedStart = reachedStart
     }
 
     /// Scrolled to the top of the chat: the batch before the imported messages is read next.
@@ -500,6 +589,7 @@ final class WebHistoryImporter {
         oldest = [:]
         // The restore can bring older messages.
         saved.reachedStart = []
+        saved.verifiedStart = []
         guard cache?.source != .safari else { return }
         cache = nil
         startCache(source: .embedded)
@@ -534,18 +624,28 @@ final class WebHistoryImporter {
         }
     }
 
-    func cacheAll() {
-        startCache(source: .safari)
+    func cacheAllChats() {
+        startCache(source: .safari, restartingFromBeginning: true)
     }
 
     func resumeCache() {
         guard let cache else { return }
-        startCache(source: cache.source ?? .embedded)
+        startCache(source: .safari)
     }
 
-    private func startCache(source: CacheSource) {
+    private func startCache(source: CacheSource, restartingFromBeginning: Bool = false) {
         guard !DemoMode.isOn, ChatStore.shared.account != nil else { return }
-        if var run = cache, (run.source ?? .embedded) == source {
+        if restartingFromBeginning {
+            // A new File → Cache All Chats action always makes a fresh pass. Keep the
+            // imported messages and coverage; only clear the end-of-history checkpoints so
+            // discovery queues every chat again. Message IDs make the repeated imports safe.
+            cacheDiscovery?.cancel()
+            cacheImport?.cancel()
+            saved.reachedStart.removeAll()
+            saved.serverReachedStart = []
+            cache = CacheRun(source: source)
+            CoreBridge.shared.log("WebHistoryImporter: restarting Cache All Chats from the beginning; preserving imported history")
+        } else if var run = cache, (run.source ?? .embedded) == source {
             run.paused = false
             run.pauseReason = nil
             run.consecutivePageFailures = nil
@@ -591,50 +691,107 @@ final class WebHistoryImporter {
     private func discoverCacheChats(generation: Int, safari: SafariCacheSession) async {
         guard let id = cache?.id else { return }
         let usingSafari = cache?.source == .safari
-        if usingSafari { safariQueueOwnsWindow = true }
-        let task = Task {
-            guard usingSafari else { return await WebChatImporter.shared.discoverAll() }
-            guard let accountID = ChatStore.shared.account?.id else { return false }
-            do {
-                var path = WebSyncController.idlePath
-                // A known chat also works on Messenger layouts that redirect the inbox.
-                let preferred = [cache?.jobs.first?.threadID, ChatStore.shared.conversations.first(where: {
-                    $0.isEncrypted && !$0.isGroup && !$0.isRequest
-                })?.id].compactMap { $0 }
-                for threadID in preferred {
-                    if let candidate = await ChatStore.shared.webPath(for: threadID), candidate.hasPrefix("/messages/e2ee/t/") {
-                        path = candidate
-                        break
-                    }
-                }
-                try Task.checkCancellation()
-                let tab = try await safari.open(path: path, accountID: accountID)
-                return try await WebChatImporter.shared.discoverAll(in: tab, path: path, accountID: accountID)
-            } catch is CancellationError {
-                return false
-            } catch {
-                if !Task.isCancelled { pauseSafariCache(reason: error.localizedDescription, cacheID: id) }
-                return false
-            }
+        // The core fills the chat list in the background, a page at a time. Don't take a
+        // snapshot until its threadsLoaded event confirms that paging reached the end.
+        for _ in 0..<600 where !ChatStore.shared.isChatListLoaded {
+            guard generation == self.generation, cache?.id == id, cacheState == .running else { return }
+            do { try await Task.sleep(for: .milliseconds(500)) }
+            catch { return }
         }
-        cacheDiscovery = task
-        let reachedListEnd = await task.value
-        guard generation == self.generation, cache?.id == id else { return }
-        cacheDiscovery = nil
-        guard !task.isCancelled, cacheState == .running else { return }
+        guard ChatStore.shared.isChatListLoaded else {
+            guard var run = cache, run.id == id else { return }
+            run.paused = true
+            run.pauseReason = "The full chat list hasn’t finished syncing. Check your connection and resume."
+            cache = run
+            notifyActivity()
+            return
+        }
         await ChatStore.shared.loadConversations()
         guard generation == self.generation, var run = cache, run.id == id else { return }
-        let chats = ChatStore.shared.conversations.filter { $0.isEncrypted && !$0.isGroup && !$0.isRequest }
-        // Timestamp coverage from earlier importers could contain gaps. Walk actual
-        // viewports and let the core deduplicate by message ID.
-        run.total = chats.count
-        run.cached = 0
+        let chats = ChatStore.shared.conversations.filter { !$0.isRequest }
+        let encryptedDirectChats = chats.filter { $0.isEncrypted && !$0.isGroup }
+        let encryptedChatsNeedingSafari = encryptedDirectChats.filter { !saved.reachedStart.contains($0.id) }
+        var reachedListEnd = usingSafari
+        // Encrypted direct chats need their restored web history. Scan Safari once to resolve
+        // the Messenger routes; ordinary chats will be paged from the core below regardless of
+        // whether Safari is available.
+        if usingSafari, !encryptedChatsNeedingSafari.isEmpty, let accountID = ChatStore.shared.account?.id {
+            safariQueueOwnsWindow = true
+            let preferredThreadID = encryptedChatsNeedingSafari.first?.id
+            let task = Task { () -> Bool in
+                var path = WebSyncController.idlePath
+                if let preferredThreadID,
+                   let candidate = await ChatStore.shared.webPath(for: preferredThreadID),
+                   candidate.hasPrefix("/messages/e2ee/t/") {
+                    path = candidate
+                }
+                do {
+                    try Task.checkCancellation()
+                    let tab = try await safari.open(path: path, accountID: accountID)
+                    return try await WebChatImporter.shared.discoverAll(in: tab, path: path, accountID: accountID)
+                } catch let failure as SafariJavaScript.Failure {
+                    if case .chat = failure {
+                        CoreBridge.shared.log("WebHistoryImporter: Safari lost the encrypted chat route during discovery; reopening its cache tab")
+                        do {
+                            let tab = try await safari.restart(path: path, accountID: accountID)
+                            return try await WebChatImporter.shared.discoverAll(in: tab, path: path, accountID: accountID)
+                        } catch {
+                            CoreBridge.shared.log("WebHistoryImporter: Safari route discovery retry failed: \(error.localizedDescription)")
+                            return false
+                        }
+                    }
+                    CoreBridge.shared.log("WebHistoryImporter: Safari route discovery failed: \(failure.localizedDescription)")
+                    return false
+                } catch {
+                    if !(error is CancellationError) {
+                        CoreBridge.shared.log("WebHistoryImporter: Safari route discovery failed: \(error.localizedDescription)")
+                    }
+                    return false
+                }
+            }
+            cacheDiscovery = task
+            let sidebarWasComplete = await task.value
+            cacheDiscovery = nil
+            guard generation == self.generation, cache?.id == id, cacheState == .running else { return }
+            if !sidebarWasComplete {
+                CoreBridge.shared.log("WebHistoryImporter: Safari sidebar scan was partial; continuing through Hermes' complete chat list")
+            }
+            await ChatStore.shared.loadConversations()
+            guard generation == self.generation, let refreshedRun = cache, refreshedRun.id == id else { return }
+            run = refreshedRun
+        } else if !usingSafari {
+            let task = Task { await WebChatImporter.shared.discoverAll() }
+            cacheDiscovery = task
+            reachedListEnd = await task.value
+            cacheDiscovery = nil
+            guard generation == self.generation, cache?.id == id, cacheState == .running else { return }
+        }
+
+        let currentChats = ChatStore.shared.conversations.filter { !$0.isRequest }
+        let chatsToCache = usingSafari ? currentChats : currentChats.filter { $0.isEncrypted && !$0.isGroup }
+        let serverDone = saved.serverReachedStart ?? []
+        let uncached = chatsToCache.filter { chat in
+            guard usingSafari else { return !saved.reachedStart.contains(chat.id) }
+            let needsSafari = chat.isEncrypted && !chat.isGroup
+            return !serverDone.contains(chat.id) || (needsSafari && !saved.reachedStart.contains(chat.id))
+        }
+        run.total = chatsToCache.count
+        run.cached = chatsToCache.count - uncached.count
         run.incomplete = 0
-        let available = Set(chats.map(\.id))
+        let available = Set(uncached.map(\.id))
+        let previousJobs = Dictionary(run.jobs.map { ($0.threadID, $0) }, uniquingKeysWith: { first, _ in first })
         var planned = Set<String>()
-        run.jobs = (run.jobs.map(\.threadID) + chats.map(\.id))
+        let ids = (run.jobs.map(\.threadID) + uncached.map(\.id))
             .filter { available.contains($0) && planned.insert($0).inserted }
-            .map { CacheJob(threadID: $0) }
+        if usingSafari {
+            let encryptedDirectIDs = Set(currentChats.filter { $0.isEncrypted && !$0.isGroup }.map(\.id))
+            let encryptedDirect = ids.filter { encryptedDirectIDs.contains($0) }
+            let ordinary = ids.filter { !encryptedDirectIDs.contains($0) }
+            run.jobs = (encryptedDirect + ordinary).map { previousJobs[$0] ?? CacheJob(threadID: $0) }
+            CoreBridge.shared.log("WebHistoryImporter: queued \(encryptedDirect.count) encrypted chats before \(ordinary.count) other chats")
+        } else {
+            run.jobs = ids.map { previousJobs[$0] ?? CacheJob(threadID: $0) }
+        }
         run.discovered = true
         run.reachedListEnd = reachedListEnd
         cache = run
@@ -651,6 +808,12 @@ final class WebHistoryImporter {
             let retainsWebPage = !isSafariCacheRunning
             let run: @MainActor () async -> Void = { [self] in
                 while generation == self.generation, !closingSafariForQuit {
+                    // A Safari cache can pause itself when the selected Messenger chat is
+                    // unavailable, or when the user presses Pause. Leave its saved job in
+                    // place and let a later Cache All Chats click restart the queue. Without
+                    // this check the loop repeatedly retries the same paused job, leaving
+                    // `isRunning` set and causing subsequent clicks to be ignored.
+                    if queue.isEmpty, cache?.paused == true { break }
                     // A request for Safari may arrive during one ordinary WebKit import.
                     if retainsWebPage, isSafariCacheRunning { break }
                     if !isSafariCacheRunning, safariQueueOwnsWindow {
@@ -663,7 +826,18 @@ final class WebHistoryImporter {
                         await discoverCacheChats(generation: generation, safari: safari)
                         continue
                     }
-                    let cacheJob = queue.isEmpty ? cache?.jobs.first : nil
+                    let nextCacheJob = cache?.jobs.first
+                    let nextCacheIsEncrypted: Bool
+                    if cache?.source == .safari, let nextCacheJob,
+                       let chat = ChatStore.shared.conversation(nextCacheJob.threadID) {
+                        nextCacheIsEncrypted = chat.isEncrypted && !chat.isGroup
+                    } else {
+                        nextCacheIsEncrypted = false
+                    }
+                    // User-opened chats keep priority, but encrypted cache work goes ahead
+                    // of background retries and startup reads so slow Safari imports begin first.
+                    let shouldRunCacheJob = queue.isEmpty || (nextCacheIsEncrypted && queue.first?.opened != true)
+                    let cacheJob = shouldRunCacheJob ? nextCacheJob : nil
                     if queue.isEmpty, cacheJob == nil {
                         finishCacheRun()
                         break
@@ -684,7 +858,24 @@ final class WebHistoryImporter {
                         if usingSafari { safariQueueOwnsWindow = true }
                         let task = Task {
                             if usingSafari {
-                                return await cacheSafariHistory(threadID: job.threadID, cacheID: cacheID, generation: generation, safari: safari)
+                                let chat = ChatStore.shared.conversation(job.threadID)
+                                let needsSafari = chat?.isEncrypted == true && chat?.isGroup == false && chat?.isRequest == false
+                                var safariResult: (Outcome, String)?
+                                if needsSafari, !saved.reachedStart.contains(job.threadID) {
+                                    safariResult = await cacheSafariHistory(threadID: job.threadID, cacheID: cacheID,
+                                                                            generation: generation, safari: safari)
+                                    if let safariResult, case .paused = safariResult.0 { return safariResult }
+                                }
+                                let serverResult = await cacheServerHistory(threadID: job.threadID, cacheID: cacheID,
+                                                                            generation: generation)
+                                guard let safariResult else { return serverResult }
+                                if case .complete = serverResult.0, case .complete = safariResult.0 {
+                                    return (.complete, "\(safariResult.1) \(serverResult.1)")
+                                }
+                                if case .complete = safariResult.0 {
+                                    return (serverResult.0, "\(serverResult.1) \(safariResult.1)")
+                                }
+                                return (safariResult.0, "\(safariResult.1) \(serverResult.1)")
                             }
                             return await cacheVisibleHistory(threadID: job.threadID, cacheID: cacheID, generation: generation)
                         }
@@ -744,7 +935,7 @@ final class WebHistoryImporter {
             run.cached += 1
             result = .done
         case .moreMayCome:
-            if !job.triedAgain, !run.jobs.isEmpty {
+            if !job.triedAgain {
                 var retry = job
                 retry.triedAgain = true
                 run.jobs.append(retry)
@@ -789,12 +980,12 @@ final class WebHistoryImporter {
         guard let run = cache else { return }
         var status = "Cached \(run.cached) of \(run.total) chats."
         if run.incomplete > 0 { status += " \(run.incomplete) could not be fully cached." }
-        if !run.reachedListEnd { status += " Some chats could not be found or matched on Messenger web." }
+        if !run.reachedListEnd { status += " Some encrypted chats could not be matched to Messenger history." }
         cacheResult = ActivityItem(threadID: nil, section: .done,
                                    kind: run.incomplete == 0 && run.reachedListEnd ? .done : .failed,
-                                   title: run.source == .safari ? "Encrypted history cache in Safari" : "Encrypted history cache",
+                                   title: "All chat histories",
                                    status: status, progress: nil, date: Date(),
-                                   duration: nil, name: "Encrypted Chats")
+                                   duration: nil, name: "All Chats")
         cache = nil
         notifyActivity()
     }
@@ -832,7 +1023,9 @@ final class WebHistoryImporter {
             isRestoreNeeded = false
             tries[threadID] = nil
             // Nothing imported yet (an empty chat): opening it reads it again.
-            if saved.coverage[threadID] != nil { done.insert(threadID) }
+            if saved.coverage[threadID] != nil {
+                done.insert(threadID)
+            }
             result = .done
         case .needsRestore:
             needsRestore.insert(threadID)
@@ -886,6 +1079,73 @@ final class WebHistoryImporter {
         NotificationCenter.default.post(name: Self.activityDidChange, object: self)
     }
 
+    /// Visits a chat through the core and stores every server page without retaining all chats in
+    /// the UI's in-memory message arrays. Encrypted direct-chat web history is imported first.
+    private func cacheServerHistory(threadID: String, cacheID: UUID?, generation: Int) async -> (Outcome, String) {
+        guard let accountID = ChatStore.shared.account?.id else { return (.paused, "Cache paused.") }
+        func stillCaching() -> Bool {
+            !Task.isCancelled && generation == self.generation && ChatStore.shared.account?.id == accountID
+                && cache?.id == cacheID && cacheState == .running
+        }
+        guard stillCaching() else { return (.paused, "Cache paused.") }
+        if (saved.serverReachedStart ?? []).contains(threadID) {
+            return (.complete, "Server history is already cached.")
+        }
+
+        struct ListParams: Encodable {
+            let threadID: String
+            let before: Int64? = nil
+            let limit = 50
+            let noServer = false
+        }
+        struct ThreadParams: Encodable { let threadID: String }
+
+        do {
+            setStage(.openingChat)
+            // This is the same initial history request Hermes makes when opening a chat.
+            // Keep the returned page transient so a large batch doesn't grow UI memory.
+            _ = try await CoreBridge.shared.call("messages.list", ListParams(threadID: threadID), as: MessagesPage.self)
+            guard stillCaching() else { return (.paused, "Cache paused.") }
+
+            var page = 0
+            var totalFetched = 0
+            var consecutiveEmptyPages = 0
+            while stillCaching() {
+                page += 1
+                setStage(.serverHistory(page: page, messages: totalFetched))
+                let result = try await CoreBridge.shared.call("messages.fetchOlder", ThreadParams(threadID: threadID),
+                                                              as: FetchOlderResult.self)
+                guard stillCaching() else { return (.paused, "Cache paused.") }
+                totalFetched += result.fetched
+                if !result.hasMore {
+                    var complete = saved.serverReachedStart ?? []
+                    complete.insert(threadID)
+                    saved.serverReachedStart = complete
+                    return (.complete, "Reached the start of available history (\(totalFetched) older messages fetched).")
+                }
+                if result.fetched == 0 {
+                    consecutiveEmptyPages += 1
+                    if consecutiveEmptyPages >= 2 {
+                        // HasMoreBefore can remain true even when Messenger repeats an empty
+                        // page for legacy, non-encrypted history. Two consecutive no-progress
+                        // responses finish this pass without claiming the server start; a later
+                        // cache run or an opened chat can try the cursor again.
+                        return (.complete,
+                                "Messenger returned no new older messages on two attempts (\(totalFetched) older messages fetched). Existing history is kept, and this chat can be retried later.")
+                    }
+                } else {
+                    consecutiveEmptyPages = 0
+                }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            return (.paused, "Cache paused.")
+        } catch {
+            guard stillCaching() else { return (.paused, "Cache paused.") }
+            CoreBridge.shared.log("WebHistoryImporter: server history failed for \(threadID): \(error.localizedDescription)")
+            return (.notReady, error.localizedDescription)
+        }
+    }
+
     private func cacheSafariHistory(threadID: String, cacheID: UUID?, generation: Int,
                                    safari: SafariCacheSession) async -> (Outcome, String) {
         guard let accountID = ChatStore.shared.account?.id else { return (.paused, "Cache paused.") }
@@ -900,12 +1160,30 @@ final class WebHistoryImporter {
                 return (.failed, "Hermes couldn’t find a verified Messenger route for this chat.")
             }
             guard stillCaching() else { throw CancellationError() }
+            func readHistory() async throws -> SafariHistoryImporter.Report {
+                let tab = try await safari.open(path: path, accountID: accountID)
+                return try await SafariHistoryImporter.cache(path: path, webID: webID, accountID: accountID,
+                                                              expectedThreadID: threadID, tab: tab, isCurrent: stillCaching) {
+                    if stillCaching() { self.setStage(.safari($0)) }
+                }
+            }
             setStage(.safari("Opening the chat in Safari…"))
-            let tab = try await safari.open(path: path, accountID: accountID)
+            var report: SafariHistoryImporter.Report
+            do {
+                report = try await readHistory()
+            } catch let failure as SafariJavaScript.Failure {
+                guard case .chat = failure else { throw failure }
+                CoreBridge.shared.log("WebHistoryImporter: Safari lost the route for an encrypted chat; reopening its cache tab")
+                _ = try await safari.restart(path: path, accountID: accountID)
+                guard stillCaching() else { throw CancellationError() }
+                report = try await readHistory()
+            }
             guard stillCaching() else { throw CancellationError() }
-            let report = try await SafariHistoryImporter.cache(path: path, webID: webID, accountID: accountID,
-                                                               expectedThreadID: threadID, tab: tab, isCurrent: stillCaching) {
-                if stillCaching() { self.setStage(.safari($0)) }
+            if case .wrongChat = report.completion {
+                CoreBridge.shared.log("WebHistoryImporter: Safari showed a different encrypted chat; reopening its cache tab")
+                _ = try await safari.restart(path: path, accountID: accountID)
+                guard stillCaching() else { throw CancellationError() }
+                report = try await readHistory()
             }
             guard stillCaching() else { throw CancellationError() }
             switch report.completion {
@@ -919,20 +1197,62 @@ final class WebHistoryImporter {
                         return (.moreMayCome, "Safari stopped above older messages already saved in Hermes.")
                     }
                     saved.coverage[threadID] = Coverage(oldest: oldest, newest: report.newest)
-                    saved.reachedStart.insert(threadID)
                 }
+                markReachedStart(threadID)
                 return (.complete, report.summary)
-            case .incomplete: return (.moreMayCome, report.summary)
+            case .incomplete:
+                guard let safariOldest = report.oldest else {
+                    return (.moreMayCome, report.summary)
+                }
+                struct Params: Encodable { let threadID: String }
+                struct Oldest: Decodable { let timestamp: Int64 }
+                let stored = try await CoreBridge.shared.call(
+                    "web.oldestEncrypted", Params(threadID: threadID), as: Oldest.self
+                )
+                guard stillCaching() else { throw CancellationError() }
+
+                // A fresh Cache All pass deliberately revisits every chat. Preserve a prior
+                // verified completion when Safari stalls above that already-cached boundary.
+                // The timestamp guard rejects newly exposed history older than the old boundary.
+                if (saved.verifiedStart ?? []).contains(threadID),
+                   let previousCoverage = saved.coverage[threadID] {
+                    let hasSameCachedBoundary = stored.timestamp > 0
+                        && stored.timestamp <= previousCoverage.oldest + 5_000
+                    let foundNoNewOlderHistory = safariOldest >= previousCoverage.oldest - 5_000
+                    if hasSameCachedBoundary && foundNoNewOlderHistory {
+                        markReachedStart(threadID)
+                        return (.complete,
+                                "Hermes already has this chat cached through its previously verified start. \(report.summary)")
+                    }
+                }
+
+                // Safari can stall after it has read rows that Hermes already imported on an
+                // earlier pass. Count that as cached for this run when every readable row was
+                // already present and the local encrypted history extends to the stalled edge.
+                // Keep reachedStart unset so opening the chat or a later cache pass can retry.
+                let hasLocalHistoryAtEdge = stored.timestamp > 0
+                    && stored.timestamp <= safariOldest + 5_000
+                if report.inserted == 0, report.unrestored == 0, report.sawReadableMessages,
+                   hasLocalHistoryAtEdge {
+                    return (.complete,
+                            "No new encrypted messages were found. Hermes already has encrypted history at or before Safari’s oldest loaded message. Safari stopped paging; the chat can be retried later.")
+                }
+                return (.moreMayCome, report.summary)
             case .unavailable: return (.failed, report.summary)
-            case .needsPIN, .wrongChat:
+            case .needsPIN:
                 pauseSafariCache(reason: report.summary, cacheID: cacheID)
                 return (.paused, report.summary)
+            case .wrongChat:
+                // A single moved Safari tab must not stop the entire all-chat pass.
+                return (.failed, report.summary)
             }
         } catch {
             guard stillCaching() else { return (.paused, "Cache paused.") }
             if let safariError = error as? SafariJavaScript.Failure {
                 switch safariError {
                 case .timeout, .snapshot: return (.notReady, error.localizedDescription)
+                case .chat:
+                    return (.failed, "Safari could not keep this encrypted chat open after reopening its cache tab.")
                 default:
                     pauseSafariCache(reason: error.localizedDescription, cacheID: cacheID)
                     return (.paused, error.localizedDescription)
@@ -1089,7 +1409,7 @@ final class WebHistoryImporter {
                             return (.failed, "Saved \(inserted) new messages. Messenger didn’t expose the previously cached start of this chat.")
                         }
                         saved.coverage[threadID] = Coverage(oldest: oldest, newest: newest)
-                        saved.reachedStart.insert(threadID)
+                        markReachedStart(threadID)
                         needsRestore.remove(threadID)
                         isRestoreNeeded = !needsRestore.isEmpty
                         let edge = confirmedStart ? "the conversation start card" : "a quiet edge"
@@ -1279,12 +1599,26 @@ final class WebHistoryImporter {
                 // The first import, or a batch of new messages that didn't reach the imported
                 // stretch: a gap, so the stretch starts over from here.
                 saved.coverage[threadID] = Coverage(oldest: low, newest: high)
-                saved.reachedStart.remove(threadID)
+                clearReachedStart(threadID)
             }
         }
         if reachedStart {
-            saved.reachedStart.insert(threadID)
+            markReachedStart(threadID)
         }
+    }
+
+    private func markReachedStart(_ threadID: String) {
+        saved.reachedStart.insert(threadID)
+        var verified = saved.verifiedStart ?? []
+        verified.insert(threadID)
+        saved.verifiedStart = verified
+    }
+
+    private func clearReachedStart(_ threadID: String) {
+        saved.reachedStart.remove(threadID)
+        var verified = saved.verifiedStart ?? []
+        verified.remove(threadID)
+        saved.verifiedStart = verified
     }
 
     nonisolated private static func hasReadableContent(_ message: Message) -> Bool {
@@ -1353,6 +1687,7 @@ final class WebHistoryImporter {
         /// Another reader (the chat list, a chat's theme) is using the page.
         case waitingForPage
         case openingChat
+        case serverHistory(page: Int, messages: Int)
         /// Waiting for the chat's messages to show on the page.
         case finding
         case scrollingBack(mode: Mode, hasCoverage: Bool, fresh: Int, older: Int, skipped: Int)
@@ -1367,7 +1702,8 @@ final class WebHistoryImporter {
             case .waitingForPage: return WebChatImporter.shared.isReading
                 ? "Waiting for the chat list to be read…"
                 : "Waiting for Messenger web to finish another task…"
-            case .openingChat: return "Opening the chat on Messenger web…"
+            case .openingChat: return "Opening chat…"
+            case .serverHistory(let page, let messages): return "Loading older messages (page \(page); \(messages) added)…"
             case .safari(let status): return status
             case .finding: return "Waiting for the messages to appear…"
             case .scrollingBack(let mode, let hasCoverage, let fresh, let older, let skipped):
@@ -1393,6 +1729,7 @@ final class WebHistoryImporter {
             switch self {
             case .startingWebApp, .waitingForPage: return 0.02
             case .openingChat: return 0.05
+            case .serverHistory: return 0.12
             case .safari: return 0.08
             case .finding: return 0.08
             case .scrollingBack: return 0.1 + 0.55 * (progress ?? 0)
@@ -1454,7 +1791,8 @@ final class WebHistoryImporter {
                 status = "Pausing after the current batch…"
             } else if !cache.discovered {
                 status = cache.paused ? "Paused before finishing the chat list."
-                    : cache.source == .safari ? "Finding encrypted chats in Safari…" : "Finding encrypted chats on Messenger web…"
+                    : !ChatStore.shared.isChatListLoaded ? "Waiting for the full chat list to sync…"
+                    : cache.source == .safari ? "Finding encrypted chats in Safari…" : "Finding chats on Messenger web…"
             } else {
                 let prefix = cache.paused ? "Paused. " : ""
                 status = "\(prefix)\(cache.cached) of \(cache.total) chats cached."
@@ -1463,9 +1801,9 @@ final class WebHistoryImporter {
             let completed = cache.cached + cache.incomplete
             items.append(ActivityItem(threadID: nil, section: cache.paused ? .upNext : .now,
                                       kind: cache.paused ? .waiting : .running,
-                                      title: cache.source == .safari ? "Encrypted history cache in Safari" : "Encrypted history cache",
+                                      title: "All chat histories",
                                       status: status, progress: cache.total > 0 ? Double(completed) / Double(cache.total) : nil,
-                                      date: nil, duration: nil, name: "Encrypted Chats"))
+                                      date: nil, duration: nil, name: "All Chats"))
         } else if let cacheResult {
             items.append(cacheResult)
         }
