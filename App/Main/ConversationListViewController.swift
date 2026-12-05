@@ -206,9 +206,6 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(loadWebChatsOnScroll), name: NSScrollView.didLiveScrollNotification, object: scrollView
-        )
-        NotificationCenter.default.addObserver(
             self, selector: #selector(listedChatsChanged), name: WebChatImporter.listedChatsDidChange, object: nil
         )
         // So the chats' menus know who has a contact card (only if access was given before).
@@ -296,8 +293,9 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             let visible = tableView.rows(in: tableView.visibleRect)
             tableView.reloadData(forRowIndexes: IndexSet(integersIn: Range(visible) ?? 0..<0), columnIndexes: IndexSet(integer: 0))
         }
-        // Keep automatic paging for short lists in the existing background mode.
-        if !WebSyncController.loadsOnDemand, query.isEmpty, filter == .all, listed > 0,
+        // Keep reading Messenger's next page until a short list fills the viewport. This also
+        // works when the web page is normally released while idle; the list needs it on demand.
+        if query.isEmpty, filter == .all,
            tableView.bounds.height <= scrollView.contentView.bounds.height {
             WebChatImporter.shared.loadMore()
         }
@@ -376,7 +374,13 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
 
     @objc private func scrolled() {
         let visible = scrollView.contentView.bounds
-        guard !isLoadingMore, visible.maxY > tableView.bounds.height - 400 else { return }
+        guard visible.maxY > tableView.bounds.height - 400 else { return }
+        if filter == .all, searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty {
+            // The sidebar's visible count is based on Messenger's loaded list. Ask Messenger for
+            // the next batch at the bottom in both web-content modes.
+            WebChatImporter.shared.loadMore()
+        }
+        guard !isLoadingMore else { return }
         if filter == .requests {
             loadMoreRequests()
             return
@@ -388,12 +392,6 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             try? await Task.sleep(for: .seconds(2))
             isLoadingMore = false
         }
-    }
-
-    @objc private func loadWebChatsOnScroll() {
-        guard WebSyncController.loadsOnDemand, filter == .all, searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty,
-              scrollView.contentView.bounds.maxY > tableView.bounds.height - 400 else { return }
-        WebChatImporter.shared.loadMore()
     }
 
     // MARK: - Context menu

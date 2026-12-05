@@ -8,7 +8,7 @@ final class WebChatImporter {
 
     private var timer: Timer?
 
-    struct Row: Codable {
+    struct Row: Codable, Equatable, Sendable {
         let webID: String
         let name: String
         let snippet: String
@@ -17,9 +17,23 @@ final class WebChatImporter {
         var userID: String?
     }
 
-    private struct ImportResult: Decodable {
+    nonisolated private struct ImportResult: Decodable, Sendable {
         let imported: Int
         let unresolved: [String]
+    }
+
+    /// Writes each sidebar snapshot as soon as it arrives. Repeated rows are sent only when
+    /// their visible fields improve, while the final import still resolves unmatched people.
+    private actor ProgressSaver {
+        private var savedRows: [String: Row] = [:]
+
+        func save(_ rows: [Row]) async throws {
+            let changed = rows.filter { savedRows[$0.webID] != $0 }
+            guard !changed.isEmpty else { return }
+            struct Params: Encodable { let rows: [Row] }
+            _ = try await CoreBridge.shared.call("web.importThreads", Params(rows: changed), as: ImportResult.self)
+            for row in changed { savedRows[row.webID] = row }
+        }
     }
 
     /// Imports now and then every 10 minutes: the chats the web app shows at first. Scrolling
@@ -45,8 +59,8 @@ final class WebChatImporter {
         stage = nil
         notifyActivity()
         listedChats = 0
-        hasReadSinceLaunch = false
         reachedEnd = false
+        pendingLoadMore = false
     }
 
     /// The import running now, if any.
@@ -138,8 +152,8 @@ final class WebChatImporter {
     static let listedChatsDidChange = Notification.Name("WebChatImporterListedChatsDidChange")
     private static let listedChatsKey = Accounts.defaultsKey("WebListedChats")
 
-    /// How many chats (of any kind) the web list has loaded: the sidebar shows as many, like
-    /// the web app. 0 while unknown. Kept across launches until the first read after launch.
+    /// How many chats (of any kind) Messenger has loaded in the sidebar. Advanced as pages
+    /// arrive and kept across launches so an initial viewport doesn't reset older-list progress.
     private(set) var listedChats = UserDefaults.standard.integer(forKey: WebChatImporter.listedChatsKey) {
         didSet {
             guard listedChats != oldValue else { return }
@@ -147,8 +161,6 @@ final class WebChatImporter {
             NotificationCenter.default.post(name: Self.listedChatsDidChange, object: self)
         }
     }
-    /// The first read since launch: it sets `listedChats` to the web list's first page.
-    private var hasReadSinceLaunch = false
     /// The last read for more found nothing new: the web list has no more.
     private(set) var reachedEnd = false
     /// Whether the running read is for more chats.
@@ -165,6 +177,17 @@ final class WebChatImporter {
         let scrollSteps: Int?
     }
 
+    private struct ListProgress: Decodable {
+        let rows: [Row]
+        let total: Int
+        let reachedEnd: Bool
+    }
+
+    private static let progressScript = """
+    const list = window.__mmChatList || {};
+    return JSON.stringify({rows: list.rows || [], total: list.total || list.found || 0, reachedEnd: list.reachedEnd === true});
+    """
+
     private enum Goal: Equatable {
         case recent
         case through(Int)
@@ -178,6 +201,9 @@ final class WebChatImporter {
             }
         }
     }
+
+    /// Number of additional chats to reveal after the user reaches the end of the sidebar.
+    private static let sidebarPageSize = 20
 
     /// Imports the chats the web list shows at first, or waits for the import already running
     /// (e.g. the restore window closed during one; what follows needs the list).
@@ -204,11 +230,36 @@ final class WebChatImporter {
 
     /// Scan the dedicated Safari cache window's own sidebar, without creating a Hermes WebView.
     func discoverAll(in tab: SafariJavaScript.CacheTab, path: String, accountID: String) async throws -> Bool {
-        let json = try await tab.collect(path: path, accountID: accountID,
+        let saver = ProgressSaver()
+        let progressPoll = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled,
+                      let json = try? await tab.collect(path: path, accountID: accountID,
+                                                        script: Self.progressScript, timeout: 8),
+                      let progress = try? JSONDecoder().decode(ListProgress.self, from: Data(json.utf8)) else { continue }
+                if progress.total > 0 { listedChats = max(listedChats, progress.total) }
+                try? await saver.save(progress.rows)
+            }
+        }
+        let json: String
+        do {
+            json = try await tab.collect(path: path, accountID: accountID,
                                          script: Self.collectScript(target: Goal.all.target, pinnedToRoute: true), timeout: 95)
+            progressPoll.cancel()
+            await progressPoll.value
+        } catch {
+            progressPoll.cancel()
+            await progressPoll.value
+            throw error
+        }
         let list = try JSONDecoder().decode(ListResult.self, from: Data(json.utf8))
         try Task.checkCancellation()
         guard ChatStore.shared.account?.id == accountID else { throw CancellationError() }
+        if list.total > 0 {
+            listedChats = max(listedChats, list.total)
+        }
+        try await saver.save(list.rows)
         struct Params: Encodable { let rows: [Row] }
         let imported = try await CoreBridge.shared.call("web.importThreads", Params(rows: list.rows), as: ImportResult.self)
         CoreBridge.shared.log("WebChatImporter: Safari sidebar showed \(list.total) chats and resolved \(imported.imported) encrypted chats")
@@ -218,12 +269,20 @@ final class WebChatImporter {
     /// The chat list was scrolled to its bottom: reads the web list's next page.
     func loadMore() {
         // Not again right away (e.g. when the web app can't be started).
-        guard currentRun == nil, !reachedEnd, ChatStore.shared.account != nil,
-              Date().timeIntervalSince(lastLoadMore) > 3 else { return }
+        guard !reachedEnd, ChatStore.shared.account != nil else { return }
+        if currentRun != nil {
+            // A scroll can reach the end while the initial list read is still finishing. Keep one
+            // request so the next page starts as soon as that read releases the WebView.
+            pendingLoadMore = true
+            return
+        }
+        guard Date().timeIntervalSince(lastLoadMore) > 3 else { return }
         lastLoadMore = Date()
-        Task { _ = await run(.through(listedChats + 1)) }
+        let goal: Goal = listedChats > 0 ? .through(listedChats + Self.sidebarPageSize) : .recent
+        Task { _ = await run(goal) }
     }
     private var lastLoadMore = Date.distantPast
+    private var pendingLoadMore = false
 
     private func run(_ goal: Goal) async -> Bool {
         guard let account = ChatStore.shared.account?.id else { return false }
@@ -260,6 +319,12 @@ final class WebChatImporter {
             task.cancel()
         }
         if currentRun?.id == id { currentRun = nil }
+        while pendingLoadMore, !reachedEnd, ChatStore.shared.account?.id == account, !Task.isCancelled {
+            pendingLoadMore = false
+            // This request was queued while another page was active, so it can bypass the scroll
+            // debounce. Keep paging until the sidebar fills or Messenger reports its end.
+            _ = await run(.through(listedChats + Self.sidebarPageSize))
+        }
         return result && !Task.isCancelled
     }
 
@@ -270,23 +335,28 @@ final class WebChatImporter {
         }
 
         var observedCount = 0
+        let saver = ProgressSaver()
+        var progressPoll: Task<Void, Never>?
+        defer { progressPoll?.cancel() }
         do {
             try checkRun()
             setStage(.reading(found: 0))
-            // The collect script counts what it found in window.__mmChatList.
-            let poll = Task {
+            // Save each newly loaded sidebar page before the full scan finishes. The list is
+            // virtualized, so this progress snapshot is the only copy of old rows in that moment.
+            progressPoll = Task {
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(500))
+                    do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
                     guard !Task.isCancelled else { return }
-                    guard let found = try? await web.evaluate("return JSON.stringify((window.__mmChatList || {}).found || 0)", as: Int.self),
+                    guard let progress = try? await web.evaluate(Self.progressScript, as: ListProgress.self),
                           !Task.isCancelled, currentRun?.id == runID else { continue }
-                    if found != observedCount {
-                        observedCount = found
-                        setStage(.reading(found: found))
+                    if progress.total > 0 { listedChats = max(listedChats, progress.total) }
+                    if progress.total != observedCount {
+                        observedCount = progress.total
+                        setStage(.reading(found: progress.total))
                     }
+                    try? await saver.save(progress.rows)
                 }
             }
-            defer { poll.cancel() }
             // The web app sometimes redirects/re-renders right after loading; retry a few times.
             var list = ListResult(rows: [], total: 0, reachedEnd: false, scrollExtent: nil, scrollSteps: nil)
             let attempts = goal == .all ? 1 : 3
@@ -301,16 +371,19 @@ final class WebChatImporter {
                     try await Task.sleep(for: .seconds(5))
                 }
             }
-            poll.cancel()
+            progressPoll?.cancel()
+            if let progressPoll { await progressPoll.value }
+            progressPoll = nil
             try checkRun()
             observedCount = list.total
             let rows = list.rows
             CoreBridge.shared.log("WebChatImporter:found \(rows.count) encrypted chats in web list (\(list.total) chats)")
             if list.total > 0 {
-                // Later reads keep what was loaded (a reloaded page starts at its first page again).
-                listedChats = hasReadSinceLaunch ? max(listedChats, list.total) : list.total
-                hasReadSinceLaunch = true
+                // The first viewport is smaller than the saved list and must not move the
+                // resume point backwards after a relaunch.
+                listedChats = max(listedChats, list.total)
             }
+            try await saver.save(rows)
             guard !rows.isEmpty else {
                 if goal != .recent { reachedEnd = list.reachedEnd }
                 let incomplete = goal == .all && !list.reachedEnd
@@ -370,6 +443,9 @@ final class WebChatImporter {
             }
             return completed
         } catch {
+            progressPoll?.cancel()
+            if let progressPoll { await progressPoll.value }
+            progressPoll = nil
             if goal == .all, currentRun?.id == runID {
                 CoreBridge.shared.log("WebChatImporter: sidebar scan stopped after observing \(observedCount) chats")
                 // Cancelling the Swift wait doesn't stop JavaScript on a retained page.
@@ -427,7 +503,7 @@ final class WebChatImporter {
     const initialPath = location.pathname;
     const samePage = () => !\(pinnedToRoute) || location.pathname === initialPath;
     const deadline = Date.now() + 75000;
-    window.__mmChatList = { found: 0 };
+    window.__mmChatList = { found: 0, total: 0, rows: [], reachedEnd: false };
     let grid = null;
     for (let i = 0; i < 120 && !grid && samePage(); i++) {
       grid = document.querySelector('[role="grid"]');
@@ -474,7 +550,7 @@ final class WebChatImporter {
         const old = rows.get(webID);
         if (!old || fullness(entry) > fullness(old)) rows.set(webID, entry);
       }
-      window.__mmChatList = { found: all.size };
+      window.__mmChatList = { found: all.size, total: all.size, rows: Array.from(rows.values()), reachedEnd: false };
     };
     // The list's overflow container can be inside the grid or one of its ancestors.
     const findScroller = () => {
@@ -536,6 +612,7 @@ final class WebChatImporter {
       }
       if (samePage() && scroller?.isConnected) scroller.scrollTop = originalTop;
     }
+    window.__mmChatList = { found: all.size, total: all.size, rows: Array.from(rows.values()), reachedEnd };
     return JSON.stringify({ rows: Array.from(rows.values()), total: all.size, reachedEnd, scrollExtent, scrollSteps });
     """
     }
