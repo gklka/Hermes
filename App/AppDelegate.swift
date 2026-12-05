@@ -271,15 +271,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebSyncController.shared.showRestore(preferredThreadID: threadID)
     }
 
-    @objc func cacheEncryptedHistoryInSafari(_ sender: Any?) {
+    @objc func cacheAllChatHistory(_ sender: Any?) {
         guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
-        let alert = NSAlert()
-        alert.messageText = "Cache encrypted Messenger chats in Safari?"
-        alert.informativeText = "Hermes will open a separate Safari window, read eligible Messenger chats from your matching signed-in account, and save the messages locally. This requires Safari Automation permission. You can pause the import from the Activity window."
-        alert.addButton(withTitle: "Start Caching")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        WebHistoryImporter.shared.cacheAll()
+        WebHistoryImporter.shared.cacheAllChats()
         ActivityWindowController.shared.show()
     }
 
@@ -376,6 +370,9 @@ extension AppDelegate: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(togglePreferNicknames(_:)) {
             menuItem.state = ContactCards.shared.prefersNicknames ? .on : .off
+        }
+        if menuItem.action == #selector(cacheAllChatHistory(_:)) {
+            return store.account != nil && !DemoMode.isOn
         }
         if menuItem.action == #selector(markAllRead(_:)) {
             return !store.unreadConversations.isEmpty

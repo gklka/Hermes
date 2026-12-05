@@ -8,6 +8,9 @@ final class SafariHistoryImporter {
         let completion: Completion
         let oldest: Int64?
         let newest: Int64
+        let inserted: Int
+        let unrestored: Int
+        let sawReadableMessages: Bool
         let summary: String
     }
 
@@ -62,7 +65,8 @@ final class SafariHistoryImporter {
         try checkCurrent()
         guard expectedThreadID == nil || binding.threadID == expectedThreadID,
               let chat = ChatStore.shared.conversation(binding.threadID), chat.isEncrypted, !chat.isGroup, !chat.isRequest else {
-            return Report(completion: .unavailable, oldest: nil, newest: 0, summary: "Hermes couldn’t verify this encrypted chat.")
+            return Report(completion: .unavailable, oldest: nil, newest: 0, inserted: 0, unrestored: 0,
+                          sawReadableMessages: false, summary: "Hermes couldn’t verify this encrypted chat.")
         }
 
         let startCardName = chat.realName ?? chat.name
@@ -94,10 +98,14 @@ final class SafariHistoryImporter {
             }.value
             try checkCurrent()
             if snapshot.stopped == true {
-                return Report(completion: .wrongChat, oldest: nil, newest: newest, summary: "Safari changed chats. Saved messages are kept.")
+                return Report(completion: .wrongChat, oldest: nil, newest: newest, inserted: inserted,
+                              unrestored: locked, sawReadableMessages: sawReadableMessages,
+                              summary: "Safari changed chats. Saved messages are kept.")
             }
             if snapshot.needsPIN == true {
-                return Report(completion: .needsPIN, oldest: nil, newest: newest, summary: "Unlock your encrypted history in Safari, then resume the import.")
+                return Report(completion: .needsPIN, oldest: nil, newest: newest, inserted: inserted,
+                              unrestored: locked, sawReadableMessages: sawReadableMessages,
+                              summary: "Unlock your encrypted history in Safari, then resume the import.")
             }
             if snapshot.retryPulsed == true { lastNudge = retryAt }
 
@@ -138,14 +146,16 @@ final class SafariHistoryImporter {
                 }
                 if view.startCard && advance && !view.loading {
                     if oldest != .max, !sawReadableMessages {
-                        return Report(completion: .incomplete, oldest: oldest, newest: newest,
+                        return Report(completion: .incomplete, oldest: oldest, newest: newest, inserted: inserted,
+                                      unrestored: locked, sawReadableMessages: false,
                                       summary: "Safari showed message rows whose contents Hermes couldn’t read.")
                     }
                     let summary = locked > 0
                         ? "Safari import saved \(inserted) new messages. Some history is still locked in Safari."
                         : "Safari reached the start of this chat. Saved \(inserted) new messages."
                     return Report(completion: locked > 0 ? .incomplete : .complete,
-                                  oldest: oldest == .max ? nil : oldest, newest: newest, summary: summary)
+                                  oldest: oldest == .max ? nil : oldest, newest: newest, inserted: inserted,
+                                  unrestored: locked, sawReadableMessages: sawReadableMessages, summary: summary)
                 }
             } else {
                 advance = false
@@ -156,7 +166,8 @@ final class SafariHistoryImporter {
                     ? "Safari has yet to display encrypted messages in this chat."
                     : "Safari import saved \(inserted) new messages. Safari stopped returning older history."
                 return Report(completion: .incomplete, oldest: oldest == .max ? nil : oldest,
-                              newest: newest, summary: summary)
+                              newest: newest, inserted: inserted, unrestored: locked,
+                              sawReadableMessages: sawReadableMessages, summary: summary)
             }
             try await Task.sleep(for: .milliseconds(350))
         }

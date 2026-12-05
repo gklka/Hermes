@@ -283,6 +283,7 @@ final class ChatStore {
             core.log("threads.resync failed: \(error)")
             return
         }
+        WebHistoryImporter.shared.serverHistoryWasReset(threadID)
         messagesByThread[threadID] = []
         hasMoreHistory[threadID] = nil
         notify(.messages(threadID: threadID))
