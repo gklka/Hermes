@@ -253,7 +253,14 @@ func (c *Core) Login(ctx context.Context, values map[string]string) error {
 	}
 
 	c.disconnect()
-	c.forgetAccount()
+	c.mu.Lock()
+	sameAccount := c.account != nil && c.account.ID == id64(user.GetFBID())
+	c.mu.Unlock()
+	if sameAccount {
+		c.log.Info().Msg("Same Messenger account signed back in; preserving local chat history")
+	} else {
+		c.forgetAccount()
+	}
 	c.mu.Lock()
 	c.cookies = ck
 	c.account = accountFromUser(user)
