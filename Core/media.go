@@ -114,7 +114,7 @@ func httpGet(ctx context.Context, url string) ([]byte, error) {
 var preferredExtensions = map[string]string{
 	"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp",
 	"video/mp4": ".mp4", "video/quicktime": ".mov", "audio/mpeg": ".mp3", "audio/mp4": ".m4a",
-	"audio/aac": ".aac", "audio/ogg": ".ogg", "application/pdf": ".pdf",
+	"audio/aac": ".aac", "audio/ogg": ".ogg", "audio/opus": ".ogg", "application/pdf": ".pdf",
 }
 
 func extensionFor(mimeType string) string {
