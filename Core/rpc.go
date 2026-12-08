@@ -206,6 +206,9 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 			return nil, err
 		}
 		return map[string]string{"url": url}, nil
+	case "app.setActive":
+		c.setAppActive(p.Enabled)
+		return nil, nil
 	case "threads.subscribePresence":
 		return nil, c.subscribePresence(ctx, p.ThreadID)
 	case "users.block":
