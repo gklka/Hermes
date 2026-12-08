@@ -7,7 +7,8 @@ import VisionKit
 /// Shows message attachments with Quick Look's preview view in our own window, so pictures zoom
 /// out of the chat and back (Quick Look's own panel animates its window frame instead, which
 /// looks broken), and the window opens at the picture's final size even before it's downloaded.
-/// ← / → browse the message's attachments; Esc, Space or the close button close it.
+/// ← / → or a two-finger swipe browse the message's attachments; Esc, Space or the close button
+/// close it.
 final class MediaViewer: NSObject, NSWindowDelegate {
     static let shared = MediaViewer()
 
@@ -40,6 +41,31 @@ final class MediaViewer: NSObject, NSWindowDelegate {
     /// view renders out of process and doesn't offer it. Used for pictures; QLPreviewView for the rest.
     private var imageView: LiveTextImageView?
     private var isClosing = false
+    /// The scroll is a sideways swipe: its events are ours, not the picture's or document's.
+    private var swipeClaimed = false
+    /// The fingers are on the trackpad, sliding the items (a carousel).
+    private var isDragging = false
+    /// The carousel is animating to its resting place after the fingers lifted.
+    private var isSettling = false
+    /// How far the fingers moved the items sideways, and the recent speed (points per event).
+    private var dragOffset: CGFloat = 0
+    private var dragVelocity: CGFloat = 0
+    /// Until the fingers have moved a few points it isn't known which way the scroll goes; nil
+    /// until then, false for a vertical one (ignored).
+    private var dragIsHorizontal: Bool?
+    private var dragTravel = CGPoint.zero
+    /// Where the current item is drawn (the drag, rubber-banded at the ends).
+    private var shownOffset: CGFloat = 0
+    /// The previous (-1) and next (+1) items' pictures, sliding in beside the current one.
+    private var neighborViews: [Int: NSImageView] = [:]
+    /// Which item each neighbor view shows (items that can't be loaded are skipped).
+    private var neighborTargets: [Int: Int] = [:]
+    /// Items that couldn't be loaded: browsing skips them.
+    private var unavailable: Set<Int> = []
+    /// The item swiped to, covering the viewer until it has loaded and shows.
+    private var coverView: NSView?
+
+    private static let carouselGap: CGFloat = 24
 
     private static let animationDuration: TimeInterval = 0.28
 
@@ -65,6 +91,13 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         loader = load
         sourceProvider = source
         isClosing = false
+        swipeClaimed = false
+        isDragging = false
+        isSettling = false
+        neighborViews = [:]
+        neighborTargets = [:]
+        unavailable = []
+        coverView = nil
 
         let window = ViewerWindow(
             contentRect: frame,
@@ -79,6 +112,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         window.backgroundColor = .black
         window.delegate = self
         window.onKey = { [weak self] key in self?.handle(key) ?? false }
+        window.onScroll = { [weak self] event in self?.handleScroll(event) ?? false }
         window.onZoom = { [weak self] zoom in
             guard let self, let item = self.items[self.index], Self.isImage(item), let imageView = self.imageView else { return false }
             imageView.zoom(zoom)
@@ -89,7 +123,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         preview.autostarts = true
         preview.shouldCloseWithWindow = false
         let container = HoverView(frame: NSRect(origin: .zero, size: frame.size))
-        container.onHover = { [weak self] inside in self?.setTitleBarVisible(inside, animated: true) }
+        container.onPointerMoved = { [weak self] in self?.updateTitleBar(animated: true) }
         container.addSubview(preview)
         let image = LiveTextImageView(frame: NSRect(origin: .zero, size: frame.size))
         image.autoresizingMask = [.width, .height]
@@ -101,9 +135,12 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         previewView = preview
         imageView = image
         showCurrentItem()
-        // The traffic lights and title only show while the pointer is over the window.
-        let mouse = window.mouseLocationOutsideOfEventStream
-        setTitleBarVisible(container.bounds.contains(container.convert(mouse, from: nil)), animated: false)
+        // The traffic lights and title only show while the pointer is over the title bar. The
+        // title bar is watched too, as the content's tracking doesn't always cover it.
+        window.standardWindowButton(.closeButton)?.superview?.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: container, userInfo: nil
+        ))
+        updateTitleBar(animated: false)
 
         // The window renders (transparent) while the picture flies from the chat to it.
         window.alphaValue = 0
@@ -196,11 +233,162 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         case .escape, .space:
             close()
         case .left:
-            step(by: -1)
+            if !isDragging && !isSettling { step(by: -1) }
         case .right:
-            step(by: 1)
+            if !isDragging && !isSettling { step(by: 1) }
         }
         return true
+    }
+
+    /// A two-finger sideways swipe slides the items like a carousel: the current one follows the
+    /// fingers and its neighbor slides in; lifting past a third of the way (or flicking) moves on.
+    /// A picture that's zoomed in keeps the scroll for panning; mouse wheels and vertical scrolls
+    /// pass through.
+    private func handleScroll(_ event: NSEvent) -> Bool {
+        guard event.hasPreciseScrollingDeltas, items.count > 1 else { return false }
+        if isSettling { return true }
+        if event.phase == .began {
+            swipeClaimed = false
+            let isPicture = items[index].map(Self.isImage) == true
+            if isPicture, imageView?.isZoomedIn == true { return false }
+            // Whoever gets the first event gets the whole gesture: a scroll view tracks the rest
+            // itself, and the events no longer come through the window. A picture that fits has
+            // nothing to scroll, so its gestures are all ours, and which way they go is decided
+            // once the fingers have moved (the first event is often still). Videos and documents
+            // keep the ones that start vertically.
+            guard isPicture || abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return false }
+            swipeClaimed = true
+            isDragging = true
+            dragOffset = 0
+            dragVelocity = 0
+            dragTravel = .zero
+            dragIsHorizontal = isPicture ? nil : true
+        }
+        // The flick's momentum belongs to whoever got the swipe.
+        guard swipeClaimed else { return false }
+        guard isDragging, event.momentumPhase.isEmpty else { return true }
+        switch event.phase {
+        case .began, .changed:
+            if dragIsHorizontal == nil {
+                dragTravel.x += event.scrollingDeltaX
+                dragTravel.y += event.scrollingDeltaY
+                guard max(abs(dragTravel.x), abs(dragTravel.y)) >= 4 else { return true }
+                dragIsHorizontal = abs(dragTravel.x) >= abs(dragTravel.y)
+                dragOffset = dragTravel.x - event.scrollingDeltaX
+            }
+            guard dragIsHorizontal == true else { return true }
+            dragOffset += event.scrollingDeltaX
+            dragVelocity = dragVelocity * 0.5 + event.scrollingDeltaX * 0.5
+            layoutCarousel()
+        case .ended, .cancelled:
+            if dragIsHorizontal == true {
+                endDrag(cancelled: event.phase == .cancelled)
+            } else {
+                isDragging = false
+            }
+        default:
+            break
+        }
+        return true
+    }
+
+    /// The view showing the current item.
+    private var currentView: NSView? {
+        guard let item = items[index] else { return nil }
+        return Self.isImage(item) ? imageView : previewView
+    }
+
+    /// Places the current item at the drag's offset and its neighbors beside it.
+    private func layoutCarousel() {
+        guard let container = window?.contentView else { return }
+        let bounds = container.bounds
+        let pitch = bounds.width + Self.carouselGap
+        let direction = dragOffset < 0 ? 1 : -1
+        if dragOffset != 0, neighborView(direction) != nil {
+            shownOffset = max(-pitch, min(pitch, dragOffset))
+        } else {
+            // Nothing that way: it gives less and less, like scrolling past the end.
+            let width = max(bounds.width, 1)
+            shownOffset = (1 - 1 / (abs(dragOffset) * 0.55 / width + 1)) * width * (dragOffset < 0 ? -1 : 1)
+        }
+        currentView?.setFrameOrigin(NSPoint(x: shownOffset, y: 0))
+        for (side, view) in neighborViews {
+            view.frame = bounds.offsetBy(dx: shownOffset + CGFloat(side) * pitch, dy: 0)
+        }
+    }
+
+    /// The picture of the item on one side (-1: previous, +1: next), made the first time the
+    /// drag goes that way; nil at the ends.
+    private func neighborView(_ side: Int) -> NSImageView? {
+        if let view = neighborViews[side] { return view }
+        var target = index + side
+        while unavailable.contains(target) { target += side }
+        guard items.indices.contains(target), let container = window?.contentView else { return nil }
+        let view = DisplayImageView()
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.autoresizingMask = [.width, .height]
+        // The picture itself if it's loaded, otherwise the chat's thumbnail (videos too), if visible.
+        if let item = items[target], Self.isImage(item), let image = NSImage(contentsOf: item.url) {
+            view.image = image
+        } else {
+            view.image = sourceProvider?(target)?.image
+        }
+        container.addSubview(view)
+        neighborViews[side] = view
+        neighborTargets[side] = target
+        return view
+    }
+
+    /// The fingers lifted: slide on to the neighbor (far enough or flicked) or back.
+    private func endDrag(cancelled: Bool) {
+        isDragging = false
+        guard let container = window?.contentView else { return }
+        let width = container.bounds.width
+        let pitch = width + Self.carouselGap
+        let side = shownOffset < 0 ? 1 : -1
+        let flicked = abs(dragVelocity) > 6 && (dragVelocity < 0) == (shownOffset < 0)
+        let commit = !cancelled && shownOffset != 0 && neighborViews[side] != nil && (abs(shownOffset) > width / 3 || flicked)
+        let target: CGFloat = commit ? -CGFloat(side) * pitch : 0
+        isSettling = true
+        let current = currentView
+        let neighbors = neighborViews
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.25
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            current?.animator().setFrameOrigin(NSPoint(x: target, y: 0))
+            for (side, view) in neighbors {
+                view.animator().setFrameOrigin(NSPoint(x: target + CGFloat(side) * pitch, y: 0))
+            }
+        }, completionHandler: { [weak self] in
+            guard let self, self.window?.contentView === container else { return }
+            self.isSettling = false
+            self.finishCarousel(moving: commit ? side : 0)
+        })
+    }
+
+    /// Puts the views back in place, showing the item swiped to (all before the next redraw, so
+    /// nothing jumps). If that one is still loading, its picture covers the viewer until it shows.
+    private func finishCarousel(moving side: Int) {
+        imageView?.setFrameOrigin(.zero)
+        previewView?.setFrameOrigin(.zero)
+        var cover: NSView?
+        if side != 0 {
+            if let target = neighborTargets[side], items.indices.contains(target), items[target] != nil {
+                pendingIndex = nil
+                show(at: target)
+            } else {
+                step(by: side)
+            }
+            if index != neighborTargets[side] { cover = neighborViews[side] }
+        }
+        for view in neighborViews.values where view !== cover {
+            view.removeFromSuperview()
+        }
+        neighborViews = [:]
+        neighborTargets = [:]
+        shownOffset = 0
+        coverView?.removeFromSuperview()
+        coverView = cover
     }
 
     /// Goes to the previous or next item (counting from the one still loading, so holding an
@@ -223,6 +411,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
             let item = await loader(target)
             guard self.session == session, self.items.indices.contains(target) else { return }
             guard let item else {
+                self.unavailable.insert(target)
                 // Unavailable: on to the next one, if still heading there.
                 if self.pendingIndex == target { self.step(by: delta) }
                 return
@@ -234,15 +423,26 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Loads the neighbors ahead of time, so ← / → switch right away.
+    /// Loads the neighbors ahead of time, so ← / → and swipes switch right away (past items
+    /// that can't be loaded, so the carousel shows the one it would go to).
     private func preload(around center: Int) {
+        for side in [-1, 1] { preload(from: center, side: side) }
+    }
+
+    private func preload(from center: Int, side: Int) {
         guard let session, let loader else { return }
-        for neighbor in [center - 1, center + 1] where items.indices.contains(neighbor) && items[neighbor] == nil {
-            Task { @MainActor [weak self] in
-                guard let self, self.session == session else { return }
-                guard let item = await loader(neighbor), self.session == session,
-                      self.items.indices.contains(neighbor), self.items[neighbor] == nil else { return }
+        var neighbor = center + side
+        while unavailable.contains(neighbor) { neighbor += side }
+        guard items.indices.contains(neighbor), items[neighbor] == nil else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.session == session else { return }
+            let item = await loader(neighbor)
+            guard self.session == session, self.items.indices.contains(neighbor), self.items[neighbor] == nil else { return }
+            if let item {
                 self.items[neighbor] = item
+            } else {
+                self.unavailable.insert(neighbor)
+                self.preload(from: neighbor, side: side)
             }
         }
     }
@@ -263,6 +463,8 @@ final class MediaViewer: NSObject, NSWindowDelegate {
 
     private func showCurrentItem() {
         guard let item = items[index] else { return }
+        coverView?.removeFromSuperview()
+        coverView = nil
         if Self.isImage(item) {
             imageView?.show(item.url)
             imageView?.isHidden = false
@@ -286,10 +488,13 @@ final class MediaViewer: NSObject, NSWindowDelegate {
         return false
     }
 
-    private func setTitleBarVisible(_ visible: Bool, animated: Bool) {
+    /// Shows the title bar while the pointer is over it, hides it otherwise.
+    private func updateTitleBar(animated: Bool) {
         // The buttons' superview is the title bar view (buttons and title).
-        guard let titleBar = window?.standardWindowButton(.closeButton)?.superview else { return }
-        let alpha: CGFloat = visible ? 1 : 0
+        guard let window, let titleBar = window.standardWindowButton(.closeButton)?.superview else { return }
+        let rect = window.convertToScreen(titleBar.convert(titleBar.bounds, to: nil))
+        let alpha: CGFloat = rect.contains(NSEvent.mouseLocation) ? 1 : 0
+        guard titleBar.alphaValue != alpha else { return }
         if animated {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.2
@@ -363,20 +568,22 @@ final class MediaViewer: NSObject, NSWindowDelegate {
 
     // MARK: - Window
 
-    /// Reports when the pointer enters or leaves the window's content.
+    /// Reports when the pointer enters, moves over or leaves the window's content (and the title
+    /// bar, which adds a tracking area owned by this view).
     private final class HoverView: NSView {
-        var onHover: ((Bool) -> Void)?
+        var onPointerMoved: (() -> Void)?
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             trackingAreas.forEach(removeTrackingArea)
             addTrackingArea(NSTrackingArea(
-                rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil
+                rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil
             ))
         }
 
-        override func mouseEntered(with event: NSEvent) { onHover?(true) }
-        override func mouseExited(with event: NSEvent) { onHover?(false) }
+        override func mouseEntered(with event: NSEvent) { onPointerMoved?() }
+        override func mouseMoved(with event: NSEvent) { onPointerMoved?() }
+        override func mouseExited(with event: NSEvent) { onPointerMoved?() }
     }
 
     /// Handles the viewer's keys and window dragging before Quick Look's view gets the events
@@ -384,6 +591,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
     private final class ViewerWindow: NSWindow {
         var onKey: ((Key) -> Bool)?
         var onZoom: ((LiveTextImageView.Zoom) -> Bool)?
+        var onScroll: ((NSEvent) -> Bool)?
         var isDragRegion: ((NSPoint) -> Bool)?
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -413,6 +621,7 @@ final class MediaViewer: NSObject, NSWindowDelegate {
                     return
                 }
             }
+            if event.type == .scrollWheel, onScroll?(event) == true { return }
             if event.type == .keyDown, event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
                 let key: Key? = switch event.keyCode {
                 case 53: .escape
@@ -491,6 +700,8 @@ final class MediaViewer: NSObject, NSWindowDelegate {
 
         /// Whether the picture fits the window (not zoomed in).
         private var isFitting: Bool { scrollView.magnification <= fitScale * 1.001 }
+
+        var isZoomedIn: Bool { !isFitting }
 
         /// A new picture: fit it at the next layout.
         private var forceFit = true
