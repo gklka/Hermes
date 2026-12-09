@@ -284,7 +284,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func body(for message: ChatMessage) -> String {
-        if !message.text.isEmpty { return message.text }
+        if !message.text.isEmpty { return MessageFormatting.plainText(message.text) }
         guard let first = message.attachments.first else { return "Sent a message" }
         let count = message.attachments.count
         switch first.kind {

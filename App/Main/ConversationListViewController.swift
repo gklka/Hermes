@@ -741,11 +741,11 @@ final class ConversationCellView: NSTableCellView {
                 : conversation.participants.first { $0.id == sender }?.name ?? (conversation.isGroup ? "Someone" : conversation.name)
             snippetLabel.stringValue = "\(who) unsent a message"
         } else if conversation.snippetSenderID == selfID, !conversation.snippet.isEmpty {
-            snippetLabel.stringValue = "You: \(conversation.snippet)"
+            snippetLabel.stringValue = "You: \(MessageFormatting.plainText(conversation.snippet))"
         } else if conversation.snippet.isEmpty, conversation.isEncrypted {
             snippetLabel.stringValue = "End-to-end encrypted chat"
         } else {
-            snippetLabel.stringValue = conversation.snippet
+            snippetLabel.stringValue = MessageFormatting.plainText(conversation.snippet)
         }
         nameLabel.font = .systemFont(ofSize: 13, weight: isUnread ? .bold : .semibold)
         // Set here too (not only in backgroundStyle.didSet): a reused cell may keep the same

@@ -376,7 +376,7 @@ final class MessageCellView: NSTableCellView {
                 indent = Self.threadIndent
             }
             replyLeading.constant = incomingLeading
-            replyView.configure(text: reply.text.isEmpty ? "Attachment" : reply.text, maxWidth: layout.maxWidth)
+            replyView.configure(text: reply.text.isEmpty ? "Attachment" : MessageFormatting.plainText(reply.text), maxWidth: layout.maxWidth)
             replyView.isHidden = false
             replyConnector.isHidden = false
             let targetID = reply.messageID
@@ -560,7 +560,7 @@ final class MessageCellView: NSTableCellView {
     }
 
     /// Link styling comes from the text view's linkTextAttributes, so only the URL is attached here.
-    /// Tagged names are bold.
+    /// Tagged names are bold, and Messenger's formatting markers (*bold*, _italic_, …) are applied.
     private static func attributed(_ text: String, font: NSFont, color: NSColor, italic: Bool,
                                    mentions: [Mention]) -> NSAttributedString {
         var font = font
@@ -574,17 +574,22 @@ final class MessageCellView: NSTableCellView {
         wordWrap.lineBreakMode = .byWordWrapping
         result.addAttribute(.paragraphStyle, value: wordWrap, range: NSRange(location: 0, length: result.length))
         let bold = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
-        for mention in mentions where NSMaxRange(mention.range) <= result.length {
-            result.addAttribute(.font, value: bold, range: mention.range)
+        let tagged = mentions.map(\.range).filter { NSMaxRange($0) <= result.length }
+        for range in tagged {
+            result.addAttribute(.font, value: bold, range: range)
         }
-        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
-            let charWrap = NSMutableParagraphStyle()
-            charWrap.lineBreakMode = .byCharWrapping
-            for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                guard let url = match.url else { continue }
-                result.addAttribute(.link, value: url, range: match.range)
-                result.addAttribute(.paragraphStyle, value: charWrap, range: match.range)
-            }
+        let charWrap = NSMutableParagraphStyle()
+        charWrap.lineBreakMode = .byCharWrapping
+        var links: [NSRange] = []
+        for match in MessageFormatting.links(in: text) {
+            guard let url = match.url else { continue }
+            result.addAttribute(.link, value: url, range: match.range)
+            result.addAttribute(.paragraphStyle, value: charWrap, range: match.range)
+            links.append(match.range)
+        }
+        // Unsent messages show Hermes's own text.
+        if !italic {
+            MessageFormatting.apply(to: result, color: color, protected: links + tagged)
         }
         return result
     }
