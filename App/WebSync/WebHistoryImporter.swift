@@ -1074,7 +1074,7 @@ final class WebHistoryImporter {
                     let captured = viewport.remaining > result.messages.count ? result.messages : messages
                     recentIDs = Array((recentIDs + captured.map(\.domID)).suffix(512))
                     observed += messages.count
-                    setStage(.scrollingBack(mode: .earlier, hasCoverage: false, fresh: observed, older: observed, skipped: 0))
+                    setStage(.readingToStart(read: observed))
                     let changed = previous.map {
                         $0.position != viewport.position || $0.extent != viewport.extent || $0.oldest != viewport.oldest
                     } ?? true
@@ -1367,6 +1367,8 @@ final class WebHistoryImporter {
         /// Waiting for the chat's messages to show on the page.
         case finding
         case scrollingBack(mode: Mode, hasCoverage: Bool, fresh: Int, older: Int, skipped: Int)
+        /// Restore All Older Chats: back to the chat's first message, so there's no total.
+        case readingToStart(read: Int)
         /// Going through the chat again so every message renders fully.
         case rendering(fraction: Double, read: Int)
         case pictures(done: Int, total: Int)
@@ -1392,6 +1394,7 @@ final class WebHistoryImporter {
                 case .latest:
                     return "Scrolling back: \(fresh) of up to \(WebHistoryImporter.batchSize) messages read"
                 }
+            case .readingToStart(let read): return "Reading back to the first message: \(read) messages so far"
             case .rendering(_, let read): return "Reading \(read) messages in full (pictures, links, reactions)"
             case .pictures(let done, let total): return "Copying pictures: message \(done) of \(total)"
             case .saving(let count): return "Saving \(count) messages…"
@@ -1407,6 +1410,7 @@ final class WebHistoryImporter {
             case .safari: return 0.08
             case .finding: return 0.08
             case .scrollingBack: return 0.1 + 0.55 * (progress ?? 0)
+            case .readingToStart: return 0.1
             case .rendering(let fraction, _): return 0.65 + 0.2 * min(1, fraction)
             case .pictures: return 0.85 + 0.12 * (progress ?? 0)
             case .saving: return 0.98
@@ -1468,7 +1472,7 @@ final class WebHistoryImporter {
                     : cache.source == .safari ? "Finding encrypted chats in Safari…" : "Finding encrypted chats on Messenger web…"
             } else {
                 let prefix = cache.paused ? "Paused. " : ""
-                status = "\(prefix)\(cache.cached) of \(cache.total) chats cached."
+                status = "\(prefix)\(cache.cached) of \(cache.total) chats done."
                     + (cache.incomplete > 0 ? " \(cache.incomplete) incomplete." : "")
             }
             let completed = cache.cached + cache.incomplete
