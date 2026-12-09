@@ -50,6 +50,8 @@ final class WebHistoryImporter {
         var id = UUID()
         var revision: Int? = 6
         var paused = false
+        /// Paused by the user (closing the cache window, or Pause): a PIN restore doesn't restart it.
+        var pausedByUser: Bool?
         var pauseReason: String?
         var consecutivePageFailures: Int?
         var discovered = false
@@ -500,9 +502,10 @@ final class WebHistoryImporter {
         oldest = [:]
         // The restore can bring older messages.
         saved.reachedStart = []
-        guard cache?.source != .safari else { return }
-        cache = nil
-        startCache(source: .embedded)
+        // Restoring all older chats starts only from its menu item. A run that stopped for
+        // the PIN (or Messenger's failures) goes on; one the user paused doesn't.
+        guard let run = cache, run.source != .safari, run.paused, run.pausedByUser != true else { return }
+        resumeCache()
     }
 
     /// Keep embedded recovery available, but start Safari only after a user action.
@@ -538,6 +541,12 @@ final class WebHistoryImporter {
         startCache(source: .safari)
     }
 
+    /// File › Restore All Older Chats…: reads every encrypted chat's history back to its start,
+    /// in the hidden web page (continues a run that was paused).
+    func restoreAllOlderChats() {
+        startCache(source: .embedded)
+    }
+
     func resumeCache() {
         guard let cache else { return }
         startCache(source: cache.source ?? .embedded)
@@ -547,6 +556,7 @@ final class WebHistoryImporter {
         guard !DemoMode.isOn, ChatStore.shared.account != nil else { return }
         if var run = cache, (run.source ?? .embedded) == source {
             run.paused = false
+            run.pausedByUser = nil
             run.pauseReason = nil
             run.consecutivePageFailures = nil
             cache = run
@@ -560,8 +570,9 @@ final class WebHistoryImporter {
         runQueue()
     }
 
-    func pauseCache() {
+    func pauseCache(byUser: Bool = false) {
         cache?.paused = true
+        if byUser { cache?.pausedByUser = true }
         cacheDiscovery?.cancel()
         cacheImport?.cancel()
         notifyActivity()
@@ -792,7 +803,7 @@ final class WebHistoryImporter {
         if !run.reachedListEnd { status += " Some chats could not be found or matched on Messenger web." }
         cacheResult = ActivityItem(threadID: nil, section: .done,
                                    kind: run.incomplete == 0 && run.reachedListEnd ? .done : .failed,
-                                   title: run.source == .safari ? "Encrypted history cache in Safari" : "Encrypted history cache",
+                                   title: run.source == .safari ? "Encrypted history cache in Safari" : "Restore all older chats",
                                    status: status, progress: nil, date: Date(),
                                    duration: nil, name: "Encrypted Chats")
         cache = nil
@@ -1463,7 +1474,7 @@ final class WebHistoryImporter {
             let completed = cache.cached + cache.incomplete
             items.append(ActivityItem(threadID: nil, section: cache.paused ? .upNext : .now,
                                       kind: cache.paused ? .waiting : .running,
-                                      title: cache.source == .safari ? "Encrypted history cache in Safari" : "Encrypted history cache",
+                                      title: cache.source == .safari ? "Encrypted history cache in Safari" : "Restore all older chats",
                                       status: status, progress: cache.total > 0 ? Double(completed) / Double(cache.total) : nil,
                                       date: nil, duration: nil, name: "Encrypted Chats"))
         } else if let cacheResult {

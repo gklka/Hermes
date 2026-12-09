@@ -139,7 +139,7 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
         guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
         let importer = WebHistoryImporter.shared
         switch importer.cacheState {
-        case .running: importer.pauseCache()
+        case .running: importer.pauseCache(byUser: true)
         case .paused: importer.resumeCache()
         case .inactive: return
         }

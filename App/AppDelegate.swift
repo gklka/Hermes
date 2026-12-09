@@ -271,6 +271,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WebSyncController.shared.showRestore(preferredThreadID: threadID)
     }
 
+    @objc func restoreAllOlderChats(_ sender: Any?) {
+        guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
+        let alert = NSAlert()
+        alert.messageText = "Restore all older chats?"
+        alert.informativeText = "Hermes will open each of your encrypted chats in Messenger Web, one after the other, scroll back to its first message, and save everything it finds. This is very slow: it can take hours with many or long chats. It runs in the background while Hermes is open, continues after a relaunch, and you can pause it in the Activity window. Your encrypted chats must already be restored with your PIN."
+        alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        WebHistoryImporter.shared.restoreAllOlderChats()
+        ActivityWindowController.shared.show()
+    }
+
     @objc func cacheEncryptedHistoryInSafari(_ sender: Any?) {
         guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
         let alert = NSAlert()
@@ -376,6 +388,9 @@ extension AppDelegate: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(togglePreferNicknames(_:)) {
             menuItem.state = ContactCards.shared.prefersNicknames ? .on : .off
+        }
+        if menuItem.action == #selector(restoreAllOlderChats(_:)) {
+            return store.account != nil && !DemoMode.isOn
         }
         if menuItem.action == #selector(markAllRead(_:)) {
             return !store.unreadConversations.isEmpty

@@ -71,7 +71,6 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
 
     private lazy var websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.storeID)
     private var pagePurpose: PagePurpose = .background
-    private var cachePanel: WebCachePanel?
     private var visibleHistory: VisibleHistoryImporter?
 
     private func makeWebView(for purpose: PagePurpose) -> WKWebView {
@@ -132,7 +131,6 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     /// Releases the web content while keeping its persistent website data.
     private func suspendNow() {
         stopVisibleHistory()
-        cachePanel?.orderOut(nil)
         sessionSetup?.cancel()
         sessionSetup = nil
         finishNavigation(loaded: false)
@@ -163,7 +161,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         invisibleHost = host
         // The page is created later, when something needs it (and then embedded here).
         guard let webView = liveWebView, !isAwayForLiveResize,
-              pagePurpose == .background || (pagePurpose == .cache && cachePanel?.isVisible != true) else { return }
+              pagePurpose == .background || pagePurpose == .cache else { return }
         webView.removeFromSuperview()
         webView.alphaValue = 0
         // A fixed desktop size keeps Messenger's full two-column layout regardless of the host.
@@ -193,10 +191,6 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
     private var isAwayForLiveResize = false
 
     func windowWillClose(_ notification: Notification) {
-        if notification.object as? NSWindow === cachePanel {
-            WebHistoryImporter.shared.pauseCache()
-            return
-        }
         stopVisibleHistory()
         restoreRequest?.task.cancel()
         restoreRequest = nil
@@ -235,7 +229,6 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         showWindow(nil)
         NSApp.activate()
         let id = UUID()
-        cachePanel?.orderOut(nil)
         restoreRequest = (id, Task {
             defer { if restoreRequest?.id == id { restoreRequest = nil } }
             var target = Self.messagesURL
@@ -395,32 +388,6 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         visibleHistory = nil
     }
 
-    private func attachCachePage(_ webView: WKWebView) {
-        if cachePanel == nil {
-            let panel = WebCachePanel(
-                contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
-                styleMask: [.titled, .closable, .nonactivatingPanel],
-                backing: .buffered, defer: true
-            )
-            panel.title = "Caching Encrypted Chats"
-            panel.isReleasedWhenClosed = false
-            panel.hidesOnDeactivate = false
-            panel.contentView = NSView()
-            panel.delegate = self
-            panel.center()
-            cachePanel = panel
-        }
-        guard let cachePanel, let content = cachePanel.contentView else { return }
-        if webView.superview !== content {
-            webView.removeFromSuperview()
-            webView.alphaValue = 1
-            webView.frame = content.bounds
-            webView.autoresizingMask = [.width, .height]
-            content.addSubview(webView)
-        }
-        if !cachePanel.isVisible { cachePanel.orderFront(nil) }
-    }
-
     /// Copies the core's session cookies into the web view and loads Messenger on first use.
     private func start(purpose: PagePurpose, restoreURL: URL?) async -> Bool {
         guard !DemoMode.isOn else { return false }
@@ -440,7 +407,8 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
             guard restoreOwnsPage, window?.isVisible == true else { return false }
             attachRestorePage(page)
         case .cache:
-            attachCachePage(page)
+            // Restoring all older chats: hidden in the main window, like the background page.
+            if let host = invisibleHost { embedInvisibly(in: host) }
         case .background:
             break
         }
@@ -709,7 +677,7 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
 
     private func advanceQueue() {
         if !restoreOwnsPage, !CallManager.shared.isInCall,
-           pagePurpose == .restore || (pagePurpose == .cache && cachePanel?.isVisible != true) {
+           pagePurpose == .restore || (pagePurpose == .cache && WebHistoryImporter.shared.cacheState != .running) {
             suspendNow()
             needsBackgroundListener = true
         }
@@ -959,16 +927,10 @@ final class WebSyncController: NSWindowController, WKNavigationDelegate, NSWindo
         CallManager.shared.webPageDidTerminate()
         finishNavigation(loaded: false)
         cancelScripts()
-        if pagePurpose == .background || window?.isVisible == true || cachePanel?.isVisible == true {
+        if pagePurpose == .background || pagePurpose == .cache || window?.isVisible == true {
             beginNavigation(to: Self.messagesURL, in: webView)
         }
     }
-}
-
-/// The cache page stays visible to WebKit without taking the keyboard from Hermes.
-private final class WebCachePanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
 }
 
 /// While embedded invisibly, the web view must not swallow clicks meant for the chat pane.

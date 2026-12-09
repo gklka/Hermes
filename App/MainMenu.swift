@@ -27,6 +27,7 @@ enum MainMenu {
         fileMenu.addItem(withTitle: "Open Chat…", action: #selector(MainWindowController.newMessage(_:)), keyEquivalent: "o")
         fileMenu.addItem(withTitle: "Refresh Encrypted Chat List", action: #selector(AppDelegate.refreshEncryptedChatList(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Restore Encrypted Chats…", action: #selector(AppDelegate.showWebSync(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Restore All Older Chats…", action: #selector(AppDelegate.restoreAllOlderChats(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Cache Encrypted Chats in Safari…", action: #selector(AppDelegate.cacheEncryptedHistoryInSafari(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Add Account…", action: #selector(AppDelegate.addAccount(_:)), keyEquivalent: "")
