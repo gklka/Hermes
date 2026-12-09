@@ -558,6 +558,9 @@ final class ChatViewController: NSViewController {
     /// A gap this long starts a new section, under its time.
     private static let sectionGap: Int64 = 60 * 60 * 1000
 
+    /// Messenger's notice where a chat became end-to-end encrypted.
+    private static let encryptionNotice = "🔒 New messages and calls are secured with end-to-end encryption. Only people in this chat can read, listen to or share them."
+
     private func buildRows() -> [Row] {
         guard let threadID, let conversation = store.conversation(threadID) else { return [] }
         // Find in Chat shows only what it found: each result alone, under its exact time (the
@@ -591,7 +594,15 @@ final class ChatViewController: NSViewController {
                 latestPollChanges[poll.id] = message.id
             }
         }
+        // A chat that became end-to-end encrypted keeps its earlier, unencrypted messages (their
+        // IDs are Messenger's "mid." ones); Messenger notes the switch after the last of them.
+        let lastUnencrypted = conversation.isEncrypted ? messages.lastIndex { $0.id.hasPrefix("mid.") } : nil
         for (index, message) in messages.enumerated() {
+            defer {
+                if index == lastUnencrypted {
+                    result.append(.caption(Self.encryptionNotice, .center))
+                }
+            }
             // Of a poll's changes ("… voted for …"), only the latest shows, like on Messenger's web app.
             if message.isSystem, let poll = message.attachments.compactMap(\.poll).first, poll.options.isEmpty,
                latestPollChanges[poll.id] != message.id {
