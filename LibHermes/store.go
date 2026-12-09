@@ -4,7 +4,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -787,13 +791,69 @@ func (s *Store) putMessage(m *messageRow, historical bool) error {
 			attachments=excluded.attachments, status=excluded.status, is_unsent=excluded.is_unsent,
 			is_edited=MAX(messages.is_edited, excluded.is_edited), otid=excluded.otid,
 			wa_chat=excluded.wa_chat, wa_sender=excluded.wa_sender, mentions=excluded.mentions`
+	var replaced *messageRow
 	if historical {
 		conflict = `ON CONFLICT (id) DO NOTHING`
+		// A message Hermes 1.1.2 or earlier read from Messenger's web page is replaced by the
+		// backup's copy, which has its replies, mentions and attachments.
+		if existing := s.GetMessage(m.ID); existing != nil && readFromWebPage(existing) {
+			replaced = existing
+			conflict = `ON CONFLICT (id) DO UPDATE SET ` + fullMessageUpdate
+		}
 	}
 	_, err := s.db.Exec(`INSERT INTO messages (`+messageColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `+conflict,
 		m.ID, m.ThreadID, m.SenderID, m.Timestamp, m.Text, m.IsSystem, string(replyJSON), string(attachmentsJSON),
 		m.Status, m.IsUnsent, m.IsEdited, m.OTID, m.WAChat, m.WASender, string(mentionsJSON))
+	if err == nil && replaced != nil {
+		for _, path := range webPageFiles(replaced) {
+			_ = os.Remove(path)
+		}
+	}
 	return err
+}
+
+// fullMessageUpdate replaces every column of a stored message with the new row's.
+const fullMessageUpdate = `thread_id=excluded.thread_id, sender_id=excluded.sender_id, timestamp=excluded.timestamp,
+	text=excluded.text, is_system=excluded.is_system, reply_to=excluded.reply_to,
+	attachments=excluded.attachments, status=excluded.status, is_unsent=excluded.is_unsent,
+	is_edited=excluded.is_edited, otid=excluded.otid, wa_chat=excluded.wa_chat, wa_sender=excluded.wa_sender,
+	mentions=excluded.mentions`
+
+// readFromWebPage tells whether Hermes 1.1.2 or earlier stored the message from Messenger's web
+// page. Those rows have the time in their ID (milliseconds << 22), where a delivered message has
+// the server's; only pictures and links, saved from the page as "web0" and "weblink0" (a delivered
+// message's are "<id>-0"); and none of what the page didn't show (replies, mentions, edits,
+// unsends, a local echo's ID).
+func readFromWebPage(m *messageRow) bool {
+	id, err := strconv.ParseUint(m.ID, 10, 64)
+	if err != nil || m.Timestamp != int64(id>>22) || m.IsSystem || m.IsUnsent || m.IsEdited || m.OTID != "" ||
+		m.ReplyTo != nil || len(m.Mentions) > 0 || m.Status != statusSent {
+		return false
+	}
+	for _, attachment := range m.Attachments {
+		if !strings.HasPrefix(attachment.ID, "web") {
+			return false
+		}
+	}
+	return true
+}
+
+// webPageFiles are the pictures saved from Messenger's web page for a message (its photos and
+// its links' pictures), named "<message ID>-web<n>".
+func webPageFiles(m *messageRow) []string {
+	var paths []string
+	for _, attachment := range m.Attachments {
+		path := attachment.LocalPath
+		if path == "" && strings.HasPrefix(attachment.PreviewURL, "file://") {
+			if u, err := url.Parse(attachment.PreviewURL); err == nil {
+				path = u.Path
+			}
+		}
+		if strings.HasPrefix(filepath.Base(path), m.ID+"-web") {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 func (s *Store) GetMessage(id string) *messageRow {

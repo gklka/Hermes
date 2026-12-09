@@ -335,9 +335,11 @@ func (c *Core) importHistoryMessage(message *securehistory.DecryptedMessage, thr
 		return err
 	}
 	// Live edits/unsends/downloaded media and locally saved read state win over old backup rows.
+	// A message Hermes 1.1.2 read from Messenger's web page is stored again from the backup
+	// (putMessage replaces it).
 	existingParent := c.store.GetMessage(parent.Info.ID)
 	mayApplyEdits := existingParent == nil || !existingParent.IsEdited
-	if existingParent == nil {
+	if existingParent == nil || readFromWebPage(existingParent) {
 		paths := make(map[string]string, len(message.Attachments))
 		for _, attachment := range message.Attachments {
 			paths[attachment.ObjectID] = attachment.URL

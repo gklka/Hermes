@@ -45,6 +45,8 @@ final class EncryptedHistoryImporter {
     private var restoring = false
     private(set) var needsRestore: Set<String> = []
     private(set) var isRestoreNeeded = false
+    /// history.status has answered at least once (ready and isRestoreNeeded are real).
+    private var statusKnown = false
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: Self.savedKey),
@@ -70,6 +72,27 @@ final class EncryptedHistoryImporter {
         }
         var known = Set<String>()
         queue = queue.filter { known.insert("\($0.threadID)|\($0.mode.rawValue)").inserted }
+        // The old queues are in the native one now: kept, and theirs removed.
+        if let data = try? JSONEncoder().encode(Saved(queue: queue, paused: paused, userPaused: userPaused)) {
+            UserDefaults.standard.set(data, forKey: Self.savedKey)
+            for key in ["WebHistoryImporterPending", "WebHistoryBulkCache"] {
+                UserDefaults.standard.removeObject(forKey: Accounts.defaultsKey(key))
+            }
+        }
+    }
+
+    /// Set by Hermes 1.1.2 and earlier once the encrypted chats were restored with the PIN in
+    /// their hidden web view. LibHermes restores them itself, so the PIN is asked for once more.
+    private static let webViewRestoredKey = Accounts.defaultsKey("WebRestoredAt")
+
+    /// After updating from a version that restored the encrypted chats in its web view: asks
+    /// for the PIN once, explaining why, unless the native history is already unlocked.
+    private func askForPINAfterWebView() {
+        guard UserDefaults.standard.object(forKey: Self.webViewRestoredKey) != nil,
+              ChatStore.shared.connectionState == .connected, statusKnown else { return }
+        UserDefaults.standard.removeObject(forKey: Self.webViewRestoredKey)
+        guard isRestoreNeeded, !ready else { return }
+        showRestore(preferredThreadID: nil, reason: "Hermes now restores your encrypted chats itself, without Messenger’s web page. Enter your six-digit Messenger PIN once more to keep their history loading.")
     }
 
     var cacheState: CacheState {
@@ -120,6 +143,7 @@ final class EncryptedHistoryImporter {
         guard !DemoMode.isOn else { return }
         Task {
             await refreshStatus()
+            askForPINAfterWebView()
             if ChatStore.shared.connectionState == .connected, !userPaused { paused = false }
             if refreshPreviews, ready {
                 // Inbox metadata has no plaintext preview for encrypted chats.
@@ -137,11 +161,13 @@ final class EncryptedHistoryImporter {
             let status = try await CoreBridge.shared.call("history.status", as: HistoryStatus.self)
             ready = status.ready
             isRestoreNeeded = status.needsPIN
+            statusKnown = true
             changed()
         } catch { CoreBridge.shared.log("Encrypted history status unavailable: \(error.localizedDescription)") }
     }
 
-    func showRestore(preferredThreadID: String?, restoreAll: Bool = false) {
+    /// `reason`: why the PIN is asked for, in place of the usual explanation.
+    func showRestore(preferredThreadID: String?, restoreAll: Bool = false, reason: String? = nil) {
         guard !DemoMode.isOn, !restoring else { return }
         restoring = true
         Task {
@@ -153,18 +179,26 @@ final class EncryptedHistoryImporter {
                 return
             }
             let alert = NSAlert()
-            alert.messageText = "Restore Encrypted Chats"
-            alert.informativeText = "Enter your six-digit Messenger PIN to unlock your encrypted history. An incorrect PIN uses one of Messenger’s limited recovery attempts."
-            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-            field.placeholderString = "Messenger PIN"
+            alert.messageText = "Enter your PIN to restore your chats"
+            alert.informativeText = (reason ?? "Your encrypted chats’ history is unlocked with your six-digit Messenger PIN.")
+                + " An incorrect PIN uses one of Messenger’s limited recovery attempts."
+            let symbol = NSImage.SymbolConfiguration(pointSize: 44, weight: .regular)
+                .applying(.init(paletteColors: [.white, .controlAccentColor]))
+            alert.icon = NSImage(systemSymbolName: "ellipsis.rectangle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(symbol)
+            // Six cells, like Messenger's own restore screen; the sixth digit restores.
+            let field = PINCodeView()
             alert.accessoryView = field
-            alert.addButton(withTitle: "Restore")
+            let restore = alert.addButton(withTitle: "Restore")
             alert.addButton(withTitle: "Cancel")
+            restore.isEnabled = false
+            field.onChange = { restore.isEnabled = $0.count == PINCodeView.length }
+            field.onComplete = { _ in restore.performClick(nil) }
             alert.window.initialFirstResponder = field
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             struct Params: Encodable { let pin: String }
-            let pin = field.stringValue
-            field.stringValue = ""
+            let pin = field.pin
+            field.clear()
             guard pin.count == 6, pin.allSatisfy({ $0.isASCII && $0.isNumber }) else {
                 showError("Enter exactly six digits. No PIN attempt was made.")
                 return

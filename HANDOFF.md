@@ -105,6 +105,8 @@ Share extension (ShareExtension/) ──App Group files + hermes:// URL──▶
 
 The app used to be called MessengerMac. `RenameMigration` moves its account data folder and preferences to Hermes; it no longer migrates browser sessions.
 
+Updating from 1.1.2 or earlier (the hidden web view): `app.db`, `e2ee.db` and the session carry over unchanged. `WebViewMigration` deletes `~/Library/WebKit/<bundle ID>` and the web importers' settings at launch. `EncryptedHistoryImporter` moves their queued jobs to `NativeHistoryQueue` and, for an account with `WebRestoredAt`, asks for the PIN once (explaining why) if native history is locked. Messages read from the web page (time = ID >> 22, `web…` attachments, nothing else) are replaced by the backup's copy as history loads (`readFromWebPage` in `LibHermes/store.go`); `prepareHistoryCoverage` queues a repair of the range already stored, so it is read again.
+
 ## Feature status
 
 Working:
