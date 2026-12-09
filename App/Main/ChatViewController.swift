@@ -243,7 +243,7 @@ final class ChatViewController: NSViewController {
 
         Self.instances.add(self)
         EncryptedHistoryImporter.shared.onStateChange = { threadID in
-            for chat in Self.instances.allObjects where chat.threadID == threadID { chat.reload() }
+            for chat in Self.instances.allObjects where chat.threadID == threadID { chat.reload(keepCells: true) }
         }
 
         // No notifications for a chat that's on screen (in the main window or its own).
@@ -283,11 +283,11 @@ final class ChatViewController: NSViewController {
         guard let threadID else { return }
         switch change {
         case .messages(let id) where id == threadID:
-            reload()
+            reload(keepCells: true)
             markReadIfVisible()
         case .typing(let id) where id == threadID:
             typingChanged()
-            reload()
+            reload(keepCells: true)
         case .conversations:
             // A new reaction in this chat (an unseen one is noted in the store).
             if store.unseenReactions[threadID] != nil { markReadIfVisible() }
@@ -742,7 +742,9 @@ final class ChatViewController: NSViewController {
     /// the bottom, the chat stays at the bottom), and what changed animates: new messages zoom
     /// in, rows that moved glide, statuses fade, read pictures fly to their new message, and a
     /// message replacing the typing bubble grows out of it.
-    func reload(scrollToBottom forceBottom: Bool = false) {
+    /// `keepCells`: only the rows changed (messages, typing, read pictures), not what the cells
+    /// show around them (names, theme, appearance), so rows that stayed the same keep their cells.
+    func reload(scrollToBottom forceBottom: Bool = false, keepCells: Bool = false) {
         let wasAtBottom = followsBottom
         let anchor = forceBottom || wasAtBottom ? nil : scrollAnchor()
 
@@ -784,8 +786,13 @@ final class ChatViewController: NSViewController {
         shownKeys = shown
         shownThreadID = threadID
         let reactionsBefore = sameChat ? Self.reactions(in: rows) : [:]
+        let oldRows = rows
         rows = newRows
-        tableView.reloadData()
+        if sameChat, keepCells {
+            updateRows(from: oldRows)
+        } else {
+            tableView.reloadData()
+        }
         tableView.layoutSubtreeIfNeeded()
         if let arrived = arrivedFromTyping {
             finishTypingTransition(at: arrived.index, into: arrived.row)
@@ -830,6 +837,51 @@ final class ChatViewController: NSViewController {
             } else if !isLoadingOlder {
                 autoLoadedOlder = threadID
                 DispatchQueue.main.async { [weak self] in self?.scrolled() }
+            }
+        }
+    }
+
+    /// Takes the table from `old` to the current rows in place. reloadData makes new cells for
+    /// every row on screen (AppKit doesn't reuse them within the reload), a pause of a few hundred
+    /// ms each time an older page arrives while scrolling back. Here rows that stayed keep their
+    /// cells, changed ones get new cells, and the rest are inserted or removed.
+    private func updateRows(from old: [Row]) {
+        let oldKeys = Self.slideKeys(in: old)
+        let newKeys = Self.slideKeys(in: rows)
+        let oldList = old.indices.compactMap { oldKeys[$0] }
+        let newList = rows.indices.compactMap { newKeys[$0] }
+        // Every row has a key; if one didn't, it couldn't be matched.
+        guard oldList.count == old.count, newList.count == rows.count else {
+            tableView.reloadData()
+            return
+        }
+        var removed = IndexSet()
+        var inserted = IndexSet()
+        for change in newList.difference(from: oldList) {
+            switch change {
+            case .remove(let offset, _, _): removed.insert(offset)
+            case .insert(let offset, _, _): inserted.insert(offset)
+            }
+        }
+        // The rows that stayed, in order: the ones whose content changed get new cells.
+        var changed = IndexSet()
+        var oldIndex = 0
+        for newIndex in rows.indices where !inserted.contains(newIndex) {
+            while removed.contains(oldIndex) { oldIndex += 1 }
+            if old[oldIndex] != rows[newIndex] { changed.insert(newIndex) }
+            oldIndex += 1
+        }
+        guard !removed.isEmpty || !inserted.isEmpty || !changed.isEmpty else { return }
+        // At once: the rows that moved glide afterwards (slideMovedRows).
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            tableView.beginUpdates()
+            tableView.removeRows(at: removed, withAnimation: [])
+            tableView.insertRows(at: inserted, withAnimation: [])
+            tableView.endUpdates()
+            if !changed.isEmpty {
+                tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+                tableView.noteHeightOfRows(withIndexesChanged: changed)
             }
         }
     }

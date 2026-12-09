@@ -117,8 +117,9 @@ extension ChatViewController {
     /// What identifies a row across reloads, for sliding it: messages and the typing bubble by
     /// their key, statuses by status and message, date separators and system messages by their
     /// text (and which of the same text it is), polls by their message, read pictures by the
-    /// message they're under (when they move to another one, they fly on their own).
-    private static func slideKeys(in rows: [Row]) -> [Int: String] {
+    /// message they're under (when they move to another one, they fly on their own). Reloads
+    /// match rows by them too, to keep the cells of the ones that stayed (updateRows).
+    static func slideKeys(in rows: [Row]) -> [Int: String] {
         var keys = statusKeys(in: rows)
         var seen: [String: Int] = [:]
         var messageID = ""
@@ -271,7 +272,7 @@ extension ChatViewController {
             typingLingerTimer = Timer.scheduledTimer(withTimeInterval: Self.typingLinger, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.endTypingLinger()
-                    self?.reload()
+                    self?.reload(keepCells: true)
                 }
             }
         }
