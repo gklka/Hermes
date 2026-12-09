@@ -53,7 +53,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         Notifier.shared.start()
         DockBadge.shared.start()
-        WebSyncController.shared.onRestoreFinished = { WebHistoryImporter.shared.restoreFinished() }
     }
 
     /// A chat (and message) chosen in Spotlight before the chats were loaded.
@@ -170,17 +169,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch store.connectionState {
         case .loggedOut:
             // Logged out, or the session ended: nothing of the account stays on screen,
-            // searchable or offered, and nothing reads its web app any more.
+            // searchable or offered, and native history work is stopped.
             didLoadConversations = false
             if Accounts.isMain {
                 SpotlightIndex.shared.clear()
                 ShareSupport.shared.clear()
             }
             Notifier.shared.reset()
-            WebChatImporter.shared.stop()
-            WebHistoryImporter.shared.reset()
-            WebThemeReader.shared.reset()
-            Task { await WebSyncController.shared.endSession(deletingData: false) }
+            ChatDiscovery.shared.stop()
+            EncryptedHistoryImporter.shared.reset()
+            ThemeReader.shared.reset()
+            CallManager.shared.endSession()
             ChatWindowController.closeAll()
             mainWindowController?.close()
             mainWindowController = nil
@@ -207,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let account = store.account {
                         await Accounts.savePicture(of: account)
                     }
-                    WebHistoryImporter.shared.chatsLoaded()
+                    EncryptedHistoryImporter.shared.chatsLoaded()
                     // Launched by choosing a chat in Spotlight.
                     if let target = spotlightTarget {
                         spotlightTarget = nil
@@ -215,7 +214,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
                 guard !DemoMode.isOn else { return }
-                WebChatImporter.shared.start()
+                if store.connectionState == .connected { ChatDiscovery.shared.start() }
+            }
+            if store.connectionState == .connected {
+                EncryptedHistoryImporter.shared.chatsLoaded()
+                ChatDiscovery.shared.start()
             }
         }
     }
@@ -226,7 +229,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 // An account that's already on this Mac: switch to it instead.
                 if let userID = cookies["c_user"], let existing = Accounts.existing(userID: userID) {
-                    Accounts.switchTo(existing.key)
+                    do {
+                        try Accounts.stageBrowserSession(cookies, for: existing)
+                        Accounts.switchTo(existing.key)
+                    } catch {
+                        self.loginWindowController?.showError("Hermes couldn’t update the saved account. Please try signing in again.")
+                    }
                     return
                 }
                 Task {
@@ -262,47 +270,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func refreshEncryptedChatList(_ sender: Any?) {
-        Task { await WebChatImporter.shared.runOnce() }
+        Task { await ChatDiscovery.shared.runOnce() }
     }
 
-    @objc func showWebSync(_ sender: Any?) {
+    @objc func showEncryptedRestore(_ sender: Any?) {
         let threadID = (NSApp.keyWindow?.windowController as? ChatWindowController)?.threadID
             ?? mainWindowController?.chatViewController.threadID
-        WebSyncController.shared.showRestore(preferredThreadID: threadID)
+        EncryptedHistoryImporter.shared.showRestore(preferredThreadID: threadID)
     }
 
     @objc func restoreAllOlderChats(_ sender: Any?) {
         guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
         let alert = NSAlert()
         alert.messageText = "Restore all older chats?"
-        alert.informativeText = "Hermes will open each of your encrypted chats in Messenger Web, one after the other, scroll back to its first message, and save everything it finds. This is very slow: it can take hours with many or long chats. It runs in the background while Hermes is open, continues after a relaunch, and you can pause it in the Activity window. Your encrypted chats must already be restored with your PIN."
+        alert.informativeText = "Hermes will download and decrypt older messages in your encrypted chats. This runs in the background, continues after a relaunch, and can be paused in the Activity window."
         alert.addButton(withTitle: "Restore")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        WebHistoryImporter.shared.restoreAllOlderChats()
+        EncryptedHistoryImporter.shared.restoreAllOlderChats()
         ActivityWindowController.shared.show()
-    }
-
-    @objc func cacheEncryptedHistoryInSafari(_ sender: Any?) {
-        guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
-        let alert = NSAlert()
-        alert.messageText = "Cache encrypted Messenger chats in Safari?"
-        alert.informativeText = "Hermes will open a separate Safari window, read eligible Messenger chats from your matching signed-in account, and save the messages locally. This requires Safari Automation permission. You can pause the import from the Activity window."
-        alert.addButton(withTitle: "Start Caching")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        WebHistoryImporter.shared.cacheAll()
-        ActivityWindowController.shared.show()
-    }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let importer = WebHistoryImporter.shared
-        guard importer.hasSafariCacheAtQuit else { return .terminateNow }
-        Task {
-            await importer.closeSafariCacheForQuit()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
     }
 
     @objc func toggleActivity(_ sender: Any?) {
@@ -358,8 +344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Logging out also deletes the account's web app session (and its restored encrypted
-    /// chats), the copies of sent files and the link previews, then the account itself:
+    /// Logging out deletes the native session and backup keys, sent-file copies,
+    /// link previews and the account itself:
     /// Hermes switches to another one, or shows the login if it was the only one.
     private func logOutNow() async {
         if Accounts.isMain {
@@ -367,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ShareSupport.shared.clear()
         }
         await store.logout()
-        await WebSyncController.shared.endSession(deletingData: true)
+        CallManager.shared.endSession()
         OutgoingMedia.clear()
         LinkPreviews.shared.clear()
         ImageCache.shared.clear()

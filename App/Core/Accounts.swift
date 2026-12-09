@@ -1,16 +1,15 @@
 import AppKit
-import WebKit
+import Darwin
 
 /// The Messenger accounts on this Mac (File › Add Account…, the Account menu). The app runs one
 /// at a time, the active one, chosen at launch; switching relaunches it. Each has its own data
-/// folder, web view data and account-specific settings (`defaultsKey`). The first one keeps the
-/// original places (Application Support/Hermes, the web view's first data store, settings without
+/// folder and account-specific settings (`defaultsKey`). The first one keeps the
+/// original places (Application Support/Hermes and settings without
 /// a suffix). The main account (the first to log in) is the only one in Spotlight, Siri and
 /// Shortcuts, the share sheet and the widget.
 nonisolated struct StoredAccount: Codable, Hashable {
     /// Names its data folder, Application Support/Hermes/Accounts/<key> (empty: Hermes itself).
     let key: String
-    let webStoreID: UUID
     /// Set once it has logged in.
     var userID: String?
     var name: String?
@@ -21,13 +20,10 @@ nonisolated enum Accounts {
     private static let activeKey = "ActiveAccount"
     private static let mainKey = "MainAccount"
     private static let chatToOpenKey = "AccountChatToOpen"
-    private static let removedWebStoresKey = "RemovedWebStores"
     private static var defaults: UserDefaults { .standard }
 
     static let root = DemoMode.folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Hermes", isDirectory: true)
-    /// The web view's data store from before there were accounts.
-    private static let firstWebStoreID = UUID(uuidString: "6F1C2B7E-4E1A-4C55-9B7A-2D0E7F9A1C31")!
 
     static var all: [StoredAccount] {
         get { defaults.data(forKey: listKey).flatMap { try? JSONDecoder().decode([StoredAccount].self, from: $0) } ?? [] }
@@ -41,7 +37,7 @@ nonisolated enum Accounts {
     static let active: String = {
         var list = all
         if list.isEmpty {
-            list = [StoredAccount(key: "", webStoreID: firstWebStoreID)]
+            list = [StoredAccount(key: "")]
             all = list
         }
         let key = list.first { $0.key == defaults.string(forKey: activeKey) }?.key ?? list[0].key
@@ -55,7 +51,6 @@ nonisolated enum Accounts {
         key.isEmpty ? root : root.appendingPathComponent("Accounts/\(key)", isDirectory: true)
     }
 
-    static var webStoreID: UUID { current?.webStoreID ?? firstWebStoreID }
 
     /// A setting of the active account's (the first one's are without a suffix).
     static func defaultsKey(_ key: String) -> String {
@@ -119,10 +114,27 @@ nonisolated enum Accounts {
         all.first { $0.userID == userID && $0.key != active }
     }
 
+    /// The relaunched core validates the fresh session before saving it, preserving
+    /// this account's messages and backup keys instead of logging in from scratch.
+    static func stageBrowserSession(_ cookies: [String: String], for account: StoredAccount) throws {
+        guard let userID = account.userID, cookies["c_user"] == userID else { throw CocoaError(.validationMissingMandatoryProperty) }
+        struct Session: Encodable { let userID: String; let createdAt: TimeInterval; let cookies: [String: String] }
+        let directory = folder(for: account.key)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".session-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let data = try JSONEncoder().encode(Session(userID: userID, createdAt: Date().timeIntervalSince1970, cookies: cookies))
+        let file = try FileHandle(forWritingTo: temporary)
+        do { try file.write(contentsOf: data); try file.synchronize(); try file.close() }
+        catch { try? file.close(); throw error }
+        guard rename(temporary.path, directory.appendingPathComponent("browser-session.json").path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     /// Adds a new account and relaunches with it, showing the login.
     @MainActor
     static func add() {
-        let account = StoredAccount(key: String(UUID().uuidString.prefix(8)).lowercased(), webStoreID: UUID())
+        let account = StoredAccount(key: String(UUID().uuidString.prefix(8)).lowercased())
         all.append(account)
         switchTo(account.key)
     }
@@ -166,14 +178,10 @@ nonisolated enum Accounts {
         return main ?? loggedIn.first
     }
 
-    /// Forgets the account. Its folder and web view data go at the next launch (they're in use).
+    /// Forgets the account. Its folder is removed at the next launch.
     private static func remove(_ key: String) {
-        guard let account = all.first(where: { $0.key == key }) else { return }
+        guard all.contains(where: { $0.key == key }) else { return }
         all = all.filter { $0.key != key }
-        if account.webStoreID != firstWebStoreID {
-            defaults.set((defaults.stringArray(forKey: removedWebStoresKey) ?? []) + [account.webStoreID.uuidString],
-                         forKey: removedWebStoresKey)
-        }
         if defaults.string(forKey: mainKey) == key {
             // The next one to have logged in becomes the main account.
             defaults.set(loggedIn.first?.key, forKey: mainKey)
@@ -189,14 +197,6 @@ nonisolated enum Accounts {
             at: root.appendingPathComponent("Accounts", isDirectory: true), includingPropertiesForKeys: nil)) ?? []
         for folder in folders where !keys.contains(folder.lastPathComponent) {
             try? FileManager.default.removeItem(at: folder)
-        }
-        let stores = (defaults.stringArray(forKey: removedWebStoresKey) ?? []).compactMap(UUID.init(uuidString:))
-        guard !stores.isEmpty else { return }
-        defaults.removeObject(forKey: removedWebStoresKey)
-        Task {
-            for store in stores {
-                try? await WKWebsiteDataStore.remove(forIdentifier: store)
-            }
         }
     }
 

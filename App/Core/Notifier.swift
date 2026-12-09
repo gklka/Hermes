@@ -89,7 +89,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         reactionNotifications = [:]
     }
 
-    /// Dev hook (WebDOMInspector): two notifications in each of two fake chats, to check grouping.
+    /// Development helper: two notifications in each of two fake chats, to check grouping.
     func postTest() {
         Task {
             for (index, thread) in ["test-chat-a", "test-chat-a", "test-chat-b", "test-chat-b"].enumerated() {

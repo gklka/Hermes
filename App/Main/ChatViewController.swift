@@ -18,7 +18,7 @@ final class ChatViewController: NSViewController {
         /// "Not Delivered" under a failed message; clicking offers to resend or delete it.
         case notDelivered(ChatMessage)
         case restore
-        /// A spinner: earlier messages are being loaded (from the web app, or Messenger's history).
+        /// A spinner while an older native history page is loading.
         case loading
         case message(ChatMessage, MessageCellView.Layout)
         /// Under a message: the people whose read position it is (their last seen message).
@@ -38,9 +38,6 @@ final class ChatViewController: NSViewController {
     /// In place of the compose bar in a message request (+Requests).
     let requestBar = RequestActionsView()
     private let emptyLabel = NSTextField(labelWithString: "No Conversation Selected")
-    /// How far an encrypted chat's first read from the web app is (opened for the first time,
-    /// or after Refresh), on the toolbar's bottom edge.
-    private let progressLine = ChatProgressLine()
     var rows: [Row] = []
     private var cancellables: Set<AnyCancellable> = []
     private var lastConversation: Conversation?
@@ -159,15 +156,10 @@ final class ChatViewController: NSViewController {
             guard let self, self.threadID != nil else { return false }
             return self.compose.addAttachments(from: pasteboard)
         }
-        root.onStartLiveResize = {
-            WebSyncController.shared.leaveWindowForLiveResize()
-        }
         root.onEndLiveResize = { [weak self] in
-            WebSyncController.shared.returnAfterLiveResize()
             self?.reloadIfBubbleWidthChanged()
         }
         view = root
-        WebSyncController.shared.embedInvisibly(in: root)
 
         let column = NSTableColumn(identifier: .init("message"))
         tableView.addTableColumn(column)
@@ -207,7 +199,7 @@ final class ChatViewController: NSViewController {
 
         // The compose bar is a split view accessory (see composeAccessory); messages scroll under it.
         // The theme background first, so everything else is on top of it.
-        for view in [backgroundView, scrollView, animationOverlay, emptyLabel, progressLine] as [NSView] {
+        for view in [backgroundView, scrollView, animationOverlay, emptyLabel] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -216,11 +208,6 @@ final class ChatViewController: NSViewController {
             backgroundView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             backgroundView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             backgroundView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            // On the toolbar's bottom edge.
-            progressLine.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
-            progressLine.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            progressLine.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            progressLine.heightAnchor.constraint(equalToConstant: 1),
             scrollView.topAnchor.constraint(equalTo: root.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -255,22 +242,13 @@ final class ChatViewController: NSViewController {
         )
 
         Self.instances.add(self)
-        WebHistoryImporter.shared.onStateChange = { threadID in
+        EncryptedHistoryImporter.shared.onStateChange = { threadID in
             for chat in Self.instances.allObjects where chat.threadID == threadID { chat.reload() }
         }
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(updateProgressLine), name: WebHistoryImporter.activityDidChange, object: WebHistoryImporter.shared
-        )
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(restoreWindowClosed), name: NSWindow.willCloseNotification, object: WebSyncController.shared.window
-        )
 
         // No notifications for a chat that's on screen (in the main window or its own).
         Notifier.shared.isThreadVisible = { threadID in
             Self.instances.allObjects.contains { $0.threadID == threadID && $0.isOnScreen }
-        }
-        WebSyncController.shared.isChatShown = { threadID in
-            Self.instances.allObjects.contains { $0.threadID == threadID }
         }
         // Coming back to the app (its window may have stayed key) or uncovering the window: the
         // chat on screen is read now, and its notifications go.
@@ -357,17 +335,6 @@ final class ChatViewController: NSViewController {
         }
     }
 
-    /// After the user restored chats in the web window, pick up the chat list (every chat view
-    /// asks; they wait for the same import) and retry this chat.
-    @objc private func restoreWindowClosed() {
-        Task {
-            await WebChatImporter.shared.runOnce()
-            if let threadID, WebHistoryImporter.shared.needsRestore.contains(threadID) {
-                WebHistoryImporter.shared.importHistory(threadID: threadID)
-            }
-        }
-    }
-
     override func viewDidLayout() {
         super.viewDidLayout()
         // Reloading re-measures every row, far too slow for each step of a live resize; the
@@ -408,8 +375,8 @@ final class ChatViewController: NSViewController {
         self.threadID = threadID
         autoLoadedOlder = nil
         if let previous, previous != threadID {
-            // What the web app was asked for that chat isn't needed now (unless it's open elsewhere).
-            WebHistoryImporter.shared.chatLeft(previous)
+            // A queued recent-page refresh is no longer needed for the chat we left.
+            EncryptedHistoryImporter.shared.chatLeft(previous)
         }
         // Find in Chat and a lingering typing bubble belong to the chat they were in.
         resetSearch()
@@ -434,11 +401,10 @@ final class ChatViewController: NSViewController {
         if !encrypted, (store.conversation(threadID)?.bubbleColors?.count ?? 0) < 2 {
             store.refreshTheme(threadID)
         }
-        // A theme changed on another device while the chat stays open. Each read drives the
-        // hidden Messenger page (opening and scrolling the chat), so not often.
+        // Refresh native theme metadata if another device changes it while the chat stays open.
         themeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
             guard let self, self.threadID == threadID else { return }
-            Task { await WebThemeReader.shared.refresh(threadID: threadID) }
+            Task { await ThemeReader.shared.refresh(threadID: threadID) }
         }
         store.clearMarkedUnread(threadID)
         Notifier.shared.clear(threadID: threadID)
@@ -447,9 +413,9 @@ final class ChatViewController: NSViewController {
             // Queued at once (the Activity window shows it), even while another chat is being
             // read; and before the first page, which then doesn't fetch the server's history
             // (the unencrypted past) ahead of the latest messages.
-            WebHistoryImporter.shared.importHistory(threadID: threadID)
+            EncryptedHistoryImporter.shared.importHistory(threadID: threadID)
         } else {
-            Task { await WebThemeReader.shared.refresh(threadID: threadID) }
+            Task { await ThemeReader.shared.refresh(threadID: threadID) }
         }
         openingThread = threadID
         Task {
@@ -460,7 +426,7 @@ final class ChatViewController: NSViewController {
                 reload(scrollToBottom: pendingReveal == nil)
                 markReadIfVisible()
             }
-            if encrypted { await WebThemeReader.shared.refresh(threadID: threadID) }
+            if encrypted { await ThemeReader.shared.refresh(threadID: threadID) }
         }
     }
 
@@ -471,13 +437,6 @@ final class ChatViewController: NSViewController {
         compose.setQuickReaction(lastConversation?.quickEmoji, tint: BubbleColors.theme(lastConversation?.bubbleColors, dark: lastConversation?.bubbleColorsDark).last)
         updateMentionCandidates()
         updateRequestBar()
-        updateProgressLine()
-    }
-
-    /// The first read's progress in the chat's tint (the compose bar's).
-    @objc private func updateProgressLine() {
-        progressLine.color = BubbleColors.theme(lastConversation?.bubbleColors, dark: lastConversation?.bubbleColorsDark).last ?? BubbleColors.outgoing
-        progressLine.setProgress(threadID.flatMap { WebHistoryImporter.shared.firstReadProgress($0) }, chat: threadID)
     }
 
     /// Group chats can offer @everyone when the core supports it. Individual tags are sent in
@@ -613,14 +572,14 @@ final class ChatViewController: NSViewController {
         let messages = store.messages(in: threadID)
         let seenAt = Self.readPositions(in: messages, of: conversation, selfID: store.account?.id)
         var result: [Row] = []
-        if WebHistoryImporter.shared.isPending(threadID) {
-            // Queued or being imported from the web app (e.g. still downloading after a restore).
+        if EncryptedHistoryImporter.shared.isPending(threadID) {
+            // Queued or loading an encrypted HTTP history page.
             result.append(.loading)
         } else if conversation.isRequest {
             // No restore prompt or older history: a request is what Messenger sent with it.
-        } else if conversation.isEncrypted && (messages.isEmpty || WebHistoryImporter.shared.needsRestore.contains(threadID)) {
+        } else if conversation.isEncrypted && (messages.isEmpty || EncryptedHistoryImporter.shared.needsRestore.contains(threadID)) {
             result.append(.restore)
-        } else if !messages.isEmpty && (store.hasOlderMessages(threadID) || WebHistoryImporter.shared.hasEarlier(threadID)) {
+        } else if !messages.isEmpty && (store.hasOlderMessages(threadID) || EncryptedHistoryImporter.shared.hasEarlier(threadID)) {
             // Scrolling up to it loads them (scrolled()).
             result.append(.loading)
         }
@@ -851,7 +810,7 @@ final class ChatViewController: NSViewController {
         }
         // The spinner at the top is on screen without scrolling (the chat is short): no scroll
         // will ask for what's older, so it's asked for now.
-        let importer = WebHistoryImporter.shared
+        let importer = EncryptedHistoryImporter.shared
         if case .loading = rows.first, let threadID, autoLoadedOlder != threadID, !importer.isPending(threadID),
            scrollView.contentView.bounds.minY < 200 {
             if store.reachedHistoryStart(threadID), importer.hasEarlier(threadID) {

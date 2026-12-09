@@ -25,7 +25,7 @@ final class RestoreBannerView: NSView {
         let detail = NSTextField(labelWithString: "Enter your PIN to see their messages.")
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
-        let button = NSButton(title: "Restore…", target: nil, action: #selector(AppDelegate.showWebSync(_:)))
+        let button = NSButton(title: "Restore…", target: nil, action: #selector(AppDelegate.showEncryptedRestore(_:)))
         button.bezelStyle = .push
         button.controlSize = .small
 

@@ -1,7 +1,7 @@
 import AppKit
 
 MainActor.assumeIsolated {
-    // Before anything opens the data folder or the web view's data.
+    // Before anything opens the account data folder.
     RenameMigration.run()
     let app = NSApplication.shared
     // The application keeps its delegate weakly; this one lives as long as the app runs.

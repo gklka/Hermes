@@ -39,12 +39,12 @@ No Electron and no web page in a window. Hermes is written in Swift with AppKit,
 - Tag people with @ in group chats.
 - Edit (with earlier versions) and unsend, typing indicators, read receipts and presence.
 - **Polls** in group chats, like in Messages: make one from the + menu (its choices right in the message field), and vote by clicking the options' bubbles, which grow with their votes and show who voted. Several choices are allowed, and you can add choices.
-- **Audio and video calls,** made and answered through Messenger's web app, with call cards in the chat (Call Back, and when a missed call was).
+- **Audio and video calls,** made and answered in your normal browser, with call cards in the chat (Call Back, and when a missed call was).
 - **Message requests:** Messenger's You May Know and Spam lists, with Accept, Delete and Block.
 - Shared posts, reels and stories as rich cards, and shared locations.
 - Find in Chat (also fetching older history) and Export Chat as Markdown.
 - Start chats with anyone on Messenger, see a group's members, mute, mark read or unread, delete, leave and block.
-- Encrypted chats' history and themes, read from Messenger's own web app once you've restored it with your PIN.
+- Native encrypted history through LibHermes, unlocked once with your PIN; themes from thread metadata and the HTTP catalog.
 
 ### What Hermes will never have
 
@@ -68,16 +68,18 @@ Hermes is for messaging. These won't be added, ever:
 ## How it works
 
 ```
-AppKit UI (App/)  ──JSON over C calls──▶  Go core (Core/, static lib)
-                                          ├─ messagix  → facebook.com web protocol (MQTT/LightSpeed over WebSocket)
-                                          └─ whatsmeow → end-to-end encrypted chats (Signal protocol)
+AppKit UI (App/) → C bridge (Core/) → LibHermes (Go library)
+                                      ├─ messagix → LightSpeed / HTTP GraphQL
+                                      ├─ whatsmeow → Signal messaging / encrypted media
+                                      └─ securehistory → native encrypted backup recovery / history
 ```
 
-- **Login:** a WKWebView shows facebook.com's own login page. Once the `c_user` and `xs` cookies exist, they're passed to the core.
-- **Core:** it uses [mautrix-meta](https://github.com/mautrix/meta)'s `messagix` package as a library and stores threads and messages in `~/Library/Application Support/Hermes/app.db`. E2EE keys are in `e2ee.db`, and logs are in `core.log`.
-- **Bridge:** Swift calls `MMRequest(json)`, and Go replies through one callback with `{"type":"response"|"event", …}`. See `App/Core/CoreBridge.swift`, `Core/main.go` and `Core/rpc.go`.
-- **Encrypted history:** Messenger keeps it in a PIN-protected backup. A hidden web view runs Messenger's own web app, where you restore it once; the app reads the history and themes from there.
-- **Calls:** Meta's calling has no open implementation, so calls run in Messenger's web app, in their own window; the app clicks its call buttons and mirrors its incoming call dialog.
+- **Login:** Hermes opens your default browser and receives the session automatically after you sign in. With Safari, enable the bundled **Hermes Sign In** helper once and allow it on Facebook. No cookie copying or developer tools are needed. Sessions already saved by Hermes continue to work.
+- **LibHermes:** a reusable Go library owns live messaging, chat discovery, themes, history and the local store. It uses [mautrix-meta](https://github.com/mautrix/meta) and whatsmeow.
+- **Bridge:** Swift sends JSON through `MMRequest`; the C adapter forwards it to LibHermes. See `App/Core/CoreBridge.swift`, `Core/main.go` and `LibHermes/rpc.go`.
+- **Encrypted history:** the native PIN dialog unlocks the backup once. LibHermes retrieves and decrypts HTTP history pages, preserving unread state. The Activity window supports pause/resume and saved queues. No embedded browser or JavaScript execution is involved.
+- **Themes:** native thread metadata and the HTTP catalog supply colors, gradients, backgrounds and quick reactions.
+- **Calls:** call buttons open the matching Messenger conversation in your browser, where you start or answer the call. Encrypted incoming signals can still show Hermes's native call banner. Dismissing it only dismisses the banner.
 
 ## Building
 
@@ -96,39 +98,29 @@ See `HANDOFF.md` for the architecture and the file layout.
 
 ### Restoring encrypted chat history
 
-Use **File → Restore Encrypted Chats…** to open Messenger’s own PIN restore flow. After
-Messenger unlocks a matching one-to-one chat, scroll through the history or choose **Import
-Visible Messages** to save the messages you can already see in Messenger. This does not
-recover messages that Messenger hasn't unlocked.
+Use **File → Restore Encrypted Chats…** and enter your Messenger PIN in Hermes's native
+secure field. LibHermes recovers the backup keys and enrolls a native history device over
+HTTP. Saved keys are reused after relaunch; the successful HTTP experiment's keys migrate
+automatically. An incorrect PIN consumes a recovery attempt and is never retried automatically.
 
-Safari import is optional. It requires the macOS Safari Automation permission and Safari’s
-**Develop → Allow JavaScript from Apple Events** setting. One-chat imports use the active
-matching Messenger chat; **File → Cache Encrypted Chats in Safari…** asks for confirmation,
-opens a separate Safari window for the cache, and can be paused or resumed in Activity.
-Hermes imports locally and checks that Safari is signed in to the same Messenger account.
+Opening an encrypted chat loads a recent history page; scrolling up and Find in Chat load
+older pages directly. **Restore All Older Chats…** queues encrypted chats in the background.
+Pause or resume in Activity; work is saved across relaunches. Existing cached messages and
+read state are preserved. No Safari automation permission is needed.
 
-### Optional: Load Messenger Web on demand
-
-Hermes keeps Messenger Web running in the background by default for incoming call notifications
-and periodic encrypted-chat discovery. To use less memory at idle, set
-`defaults write <Hermes bundle identifier> WebLoadOnDemand -bool YES`, then restart Hermes
-(replace the bracketed placeholder with your build's bundle identifier). This mode releases the
-idle page while retaining the saved web session, and loads a page again when needed. **Incoming
-calls may not ring while the page is closed.** Use **File → Refresh Encrypted Chat List** to
-refresh manually; the periodic refresh is disabled in this mode. Set the preference to
-`NO` and restart to restore the background listener.
+For library details and validation, see [`LibHermes/README.md`](LibHermes/README.md).
 
 ## Limitations
 
-- Calls depend on Messenger's web app.
+- Automatic browser sign-in currently supports Safari as the default browser and requires its one-time extension/site permission. Calls run in your default browser.
 - Polls can't be made in encrypted chats (Messenger's web app can't either).
 - Siri can't send messages (Apple's messages schema didn't hand the app a recipient).
-- Encrypted history comes from the web app, 400 messages at a time (more as you scroll up), so it's slow to go far back.
+- The HTTP history path has been live-validated for an encrypted direct chat; group history and all attachment variants still need broader testing.
 
 ## License
 
 Hermes is free software, licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). It has to be: it's built on [mautrix-meta](https://github.com/mautrix/meta), which is AGPL-3.0. If you distribute it or a modified version, you must make the source available under the same license.
 
-It also uses [whatsmeow](https://github.com/tulir/whatsmeow) and [go.mau.fi/util](https://github.com/mautrix/go-util) (Mozilla Public License 2.0), and other Go modules under their own licenses (see `Core/go.mod`). Updates use [Sparkle](https://sparkle-project.org) (MIT License).
+It also uses [whatsmeow](https://github.com/tulir/whatsmeow) and [go.mau.fi/util](https://github.com/mautrix/go-util) (Mozilla Public License 2.0), and other Go modules under their own licenses (see `LibHermes/go.mod`). Updates use [Sparkle](https://sparkle-project.org) (MIT License).
 
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.

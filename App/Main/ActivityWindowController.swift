@@ -1,7 +1,7 @@
 import AppKit
 
 /// Window › Activity, like Mail's: a small utility panel with the timeline of what's loaded
-/// from Messenger web (encrypted chats' history, and the chat list): up next (the queue, and chats waiting to be
+/// from LibHermes (encrypted history and the chat list): up next (the queue, and chats waiting to be
 /// checked again), now (the running import with its progress), and done (since launch).
 /// Double-click a chat to open it.
 final class ActivityWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
@@ -9,7 +9,7 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
 
     private enum Row {
         case header(String)
-        case item(WebHistoryImporter.ActivityItem)
+        case item(EncryptedHistoryImporter.ActivityItem)
 
         /// Which row this is, apart from its changing details (progress, times), so a refresh
         /// only moves, inserts and removes the rows that change. An import keeps its ID from Up
@@ -25,7 +25,7 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
         }
 
         /// The chat (or the chat list) an item is about.
-        static func key(of item: WebHistoryImporter.ActivityItem) -> String {
+        static func key(of item: EncryptedHistoryImporter.ActivityItem) -> String {
             item.threadID ?? item.name ?? ""
         }
     }
@@ -109,7 +109,7 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
         ])
         panel.contentView = content
 
-        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: WebHistoryImporter.activityDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: EncryptedHistoryImporter.activityDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(panelWillClose), name: NSWindow.willCloseNotification, object: panel)
     }
 
@@ -137,7 +137,7 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
 
     @objc func toggleCache() {
         guard ChatStore.shared.account != nil, !DemoMode.isOn else { return }
-        let importer = WebHistoryImporter.shared
+        let importer = EncryptedHistoryImporter.shared
         switch importer.cacheState {
         case .running: importer.pauseCache(byUser: true)
         case .paused: importer.resumeCache()
@@ -148,10 +148,10 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
 
     private func updateCacheButton() {
         let title: String?
-        switch WebHistoryImporter.shared.cacheState {
+        switch EncryptedHistoryImporter.shared.cacheState {
         case .inactive: title = nil
-        case .running: title = "Pause Caching"
-        case .paused: title = "Resume Caching"
+        case .running: title = "Pause History"
+        case .paused: title = "Resume History"
         }
         cacheButton.title = title ?? ""
         cacheButton.isHidden = title == nil
@@ -170,10 +170,10 @@ final class ActivityWindowController: NSWindowController, NSTableViewDataSource,
     @objc private func refresh() {
         guard window?.isVisible == true else { return }
         updateCacheButton()
-        let items = WebChatImporter.shared.activityItems + WebHistoryImporter.shared.activityItems
+        let items = ChatDiscovery.shared.activityItems + EncryptedHistoryImporter.shared.activityItems
         let oldIDs = rowIDs
         var rows: [Row] = []
-        let sections: [(WebHistoryImporter.ActivityItem.Section, String)] = [(.upNext, "Up Next"), (.now, "Now"), (.done, "Done")]
+        let sections: [(EncryptedHistoryImporter.ActivityItem.Section, String)] = [(.upNext, "Up Next"), (.now, "Now"), (.done, "Done")]
         for (section, title) in sections {
             var inSection = items.filter { $0.section == section }
             // One timeline from the top: the furthest of what's next, down to the next one, what
@@ -365,7 +365,7 @@ private final class ActivityCellView: NSTableCellView {
 
     /// Returns whether the row's height may have changed (its status or progress bar).
     @discardableResult
-    func configure(_ item: WebHistoryImporter.ActivityItem) -> Bool {
+    func configure(_ item: EncryptedHistoryImporter.ActivityItem) -> Bool {
         let oldStatus = statusLabel.stringValue, wasRunning = !progressBar.isHidden
         if let threadID = item.threadID {
             let conversation = ChatStore.shared.conversation(threadID)
@@ -419,7 +419,7 @@ private final class ActivityCellView: NSTableCellView {
     }
 
     /// "Older messages · 10:57, took 23 s".
-    private static func detail(_ item: WebHistoryImporter.ActivityItem) -> String {
+    private static func detail(_ item: EncryptedHistoryImporter.ActivityItem) -> String {
         var parts = [item.title]
         if let date = item.date {
             let time = Calendar.current.isDateInToday(date)

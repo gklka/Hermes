@@ -1,6 +1,29 @@
 import Foundation
 
-/// Mirrors the JSON shapes emitted by the Go core (Core/api.go).
+/// Direct LibHermes history requests, including backfills started by scrolling.
+nonisolated struct HistoryActivityEvent: Decodable {
+    let threadID: String
+    let running: Bool
+    let count: Int
+    let error: String?
+}
+
+/// LibHermes history.status / history.restore.
+nonisolated struct HistoryStatus: Decodable {
+    let ready: Bool
+    let needsPIN: Bool
+}
+
+/// LibHermes history.fetch / history.older.
+nonisolated struct HistoryPage: Decodable {
+    let fetched: Int
+    let received: Int
+    let hasMore: Bool
+    let nextBefore: Int64
+    let repairPending: Bool?
+}
+
+/// Mirrors the JSON shapes emitted by LibHermes (LibHermes/api.go).
 
 struct Participant: Codable, Hashable {
     let id: String
