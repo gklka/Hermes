@@ -343,7 +343,8 @@ func (c *Core) importHistoryMessage(message *securehistory.DecryptedMessage, thr
 			paths[attachment.ObjectID] = attachment.URL
 		}
 		c.storeFBMessageEvent(parent, true, paths)
-		if c.store.GetMessage(parent.Info.ID) == nil {
+		// Reactions, edits and unsends in the backup change other messages: no row of their own.
+		if storesMessageRow(parent) && c.store.GetMessage(parent.Info.ID) == nil {
 			return errors.New("history message could not be stored")
 		}
 	}

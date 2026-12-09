@@ -67,6 +67,22 @@ func (c *Core) handleFBMessage(evt *events.FBMessage) {
 	c.storeFBMessageEvent(evt, false)
 }
 
+// storesMessageRow tells whether storeFBMessageEvent keeps the message as a row of its own.
+// Unsends, reactions and edits only change the message they target, and other applications
+// are skipped.
+func storesMessageRow(evt *events.FBMessage) bool {
+	switch msg := evt.Message.(type) {
+	case *waConsumerApplication.ConsumerApplication:
+		payload := msg.GetPayload()
+		content := payload.GetContent()
+		return payload.GetApplicationData().GetRevoke() == nil && content.GetReactionMessage() == nil &&
+			content.GetEditMessage() == nil
+	case *waArmadilloApplication.Armadillo:
+		return true
+	}
+	return false
+}
+
 func (c *Core) storeFBMessageEvent(evt *events.FBMessage, historical bool, archivePaths ...map[string]string) {
 	chat := evt.Info.Chat
 	threadID := chat.User

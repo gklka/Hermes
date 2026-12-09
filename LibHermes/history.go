@@ -118,6 +118,25 @@ func (c *Core) fetchOlder(threadID string) apiFetchOlderResult {
 	return apiFetchOlderResult{Fetched: fetched, HasMore: c.canFetchOlder(threadID)}
 }
 
+// waitForStoredMessages tells whether the chat gets more than `count` stored messages within
+// `timeout` (a page arriving as a socket event after its request returned).
+func (c *Core) waitForStoredMessages(ctx context.Context, threadID string, count int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if c.store.MessageCount(threadID) > count {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
 var (
 	backfillLock    sync.Mutex
 	backfillRunning = map[string]bool{}
@@ -176,6 +195,7 @@ func (c *Core) backfill(threadID string, refTs int64, refID string) bool {
 	if !strings.HasPrefix(refID, "mid.") {
 		refID = ""
 	}
+	storedBefore := c.store.MessageCount(threadID)
 	resp, err := cli.ExecuteTasks(ctx, &socket.FetchMessagesTask{
 		ThreadKey:            c.historyThreadKey(threadID),
 		Direction:            0,
@@ -192,9 +212,12 @@ func (c *Core) backfill(threadID string, refTs int64, refID string) bool {
 	if resp != nil {
 		c.handleTable(resp)
 		// An encrypted chat's Facebook thread may have no history at all: the server answers
-		// with nothing (not even a range), so it would be asked again forever.
+		// with nothing (not even a range), so it would be asked again forever. But the page
+		// often arrives a moment later as a socket event instead, so only a chat that stays
+		// empty has none (marking it right away stopped the unencrypted past after a page).
 		if t := c.store.GetThread(threadID); t != nil && t.Type.IsWhatsApp() {
-			if upserts, inserts := resp.WrapMessages(); len(upserts) == 0 && len(inserts) == 0 {
+			if upserts, inserts := resp.WrapMessages(); len(upserts) == 0 && len(inserts) == 0 &&
+				!c.waitForStoredMessages(ctx, threadID, storedBefore, 5*time.Second) {
 				c.store.SetThreadHasMoreBefore(threadID, false)
 			}
 		}

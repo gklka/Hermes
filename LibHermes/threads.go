@@ -112,6 +112,9 @@ func (c *Core) fetchThreadPage(ctx context.Context, cli *messagix.Client, group 
 	return keyStore.MinThreadKey, keyStore.HasMoreBefore, nil
 }
 
+// maxThreadBackfillPages bounds backfillThreads per list (about 5 chats a page).
+const maxThreadBackfillPages = 2000
+
 // backfillThreads pages through every thread list once per connection, so the sidebar shows
 // all chats rather than just the first page of each list.
 func (c *Core) backfillThreads(ctx context.Context) {
@@ -121,7 +124,7 @@ func (c *Core) backfillThreads(ctx context.Context) {
 	}
 	for _, group := range threadSyncGroups {
 		var prevCursor int64
-		for page := 1; page <= 100; page++ {
+		for page := 1; ; page++ {
 			cursor, more, err := c.fetchThreadPage(ctx, cli, group)
 			if err != nil {
 				c.log.Warn().Err(err).Int64("sync_group", group).Msg("Thread backfill failed")
@@ -130,6 +133,12 @@ func (c *Core) backfillThreads(ctx context.Context) {
 			// Stop when there's nothing more, or the cursor didn't move since the last page.
 			if !more || (page > 1 && cursor == prevCursor) {
 				c.log.Info().Int64("sync_group", group).Int("pages", page).Msg("Thread backfill complete")
+				break
+			}
+			// A page holds only about 5 chats, so 100 pages stopped a 644-chat inbox at 600.
+			// This bound is only a safeguard against a list that never ends.
+			if page >= maxThreadBackfillPages {
+				c.log.Warn().Int64("sync_group", group).Int("pages", page).Msg("Thread backfill stopped at the page limit")
 				break
 			}
 			prevCursor = cursor
