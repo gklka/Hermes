@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Go core (Core/) as a static C archive for every architecture Xcode
+# Builds the LibHermes C adapter (Core/) as a static archive for every architecture Xcode
 # asks for, and lipos them into Core/build/libmmcore.a + libmmcore.h.
 set -e
 

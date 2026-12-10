@@ -24,8 +24,8 @@ final class ChatToolbarButtons: NSView {
             switch self {
             case .listing: "Open the Listing on Facebook"
             case .pinned: "Pinned Messages"
-            case .audioCall: "Audio Call"
-            case .videoCall: "Video Call"
+            case .audioCall: "Open Messenger in Browser for Audio Call"
+            case .videoCall: "Open Messenger in Browser for Video Call"
             case .members: "Members"
             }
         }

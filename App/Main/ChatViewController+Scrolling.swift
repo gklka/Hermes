@@ -87,9 +87,8 @@ extension ChatViewController {
         guard let threadID, !isLoadingOlder, searchResults == nil, scrollView.contentView.bounds.minY < 200, !rows.isEmpty else { return }
         let shouldLoadLocal = !store.reachedHistoryStart(threadID)
         isLoadingOlder = shouldLoadLocal
-        // An encrypted chat goes back through the web app's history first (the server only has
-        // its unencrypted past, older than all of it).
-        let importer = WebHistoryImporter.shared
+        // Page the encrypted archive before the conversation's unencrypted past.
+        let importer = EncryptedHistoryImporter.shared
         if importer.hasEarlier(threadID),
            store.conversation(threadID)?.isEncrypted == true || !shouldLoadLocal {
             importer.loadEarlier(threadID: threadID)
@@ -99,8 +98,8 @@ extension ChatViewController {
         Task {
             let started = await store.loadOlderMessages(threadID)
             if self.threadID == threadID, !started, store.reachedHistoryStart(threadID) {
-                // An encrypted chat's older messages may be on the web app only.
-                WebHistoryImporter.shared.loadEarlier(threadID: threadID)
+                // An encrypted chat may have another native archive page.
+                EncryptedHistoryImporter.shared.loadEarlier(threadID: threadID)
             }
             // Stored rows are ready immediately; only wait when server backfill is pending.
             if !started || store.messages(in: threadID).count <= count {

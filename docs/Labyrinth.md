@@ -1,7 +1,64 @@
 # Labyrinth: native encrypted history restore (notes)
 
+## LibHermes integration (2026-12-09)
+
+The experiment is now integrated into [`LibHermes`](../LibHermes/README.md), a reusable
+Go library extracted from the former core. `Core/` contains only the C adapter for
+the Swift UI. Hermes uses native backup HTTP requests, native chat discovery and
+the HTTP theme catalog. Embedded WebViews, DOM importers, Safari automation and
+WebKit permissions were removed. The user explicitly chose the normal browser for
+sign-in and calls. Sign-in now automatically hands the browser session to Hermes
+through its bundled Safari helper, with a one-time extension/site permission and
+no manual cookie copying. The default browser is respected; Safari is currently supported.
+
+The native queue migrates old pending/bulk jobs, persists its current job, supports
+pause/resume, and waits for the connection before starting. Experiment backup keys
+are reused without another PIN attempt. History imports have separate UI events
+so old messages do not notify or send read receipts. Existing live edits/unsends,
+read watermarks, previews and saved media are preserved.
+
+Live library validation used the real account's cookies and existing keys, read
+the source account database read-only, and imported into a temporary database:
+two HTTP pages returned 160 records; all 150 text messages matched existing history.
+A latest-page refresh preserved the older cursor. Read state and notification
+behavior were checked. No PIN, enrollment, send or messaging socket was used by
+that test. New-PIN UI, group history, all media variants and live calls need user
+testing; these should not be inferred from the direct-chat result.
+
+## Original experiment and protocol notes
+
 Goal: restore encrypted chats' history natively (Go core), without the hidden Messenger web view.
-Status: step 1 (reading the public specification) done, 2026-10-17. Nothing is implemented yet.
+Historical experiment status (before the LibHermes integration above): an isolated
+native HTTP experiment was implemented in
+[`Support/HistoryHTTP`](../Support/HistoryHTTP/README.md). It uses newer upstream
+`mautrix-meta` secure-history support in a separate Go module. At that point Hermes's production
+dependencies and hidden-WebView sync were unchanged. The notes below describe
+the earlier investigation; the experiment README documents the current requests.
+
+Live validation on 2026-12-09 succeeded:
+
+- HTTP bootstrap and backup lookup with Hermes's existing cookies: 7.227 seconds.
+- One local secure PIN prompt, successful Vesta recovery and native device enrollment.
+- Three consecutive history pages: 80 records each, all 240 decrypted, with no
+  duplicate IDs. Page times: 489, 524 and 517 ms (about 157 messages/second for
+  fetching, decryption, key persistence and export after bootstrap/unlock).
+- Every exported ID matched a message already in Hermes's local database.
+- A separate invocation reused saved keys without a PIN: 80/80 decrypted in 529 ms
+  after a 7.016-second HTTP bootstrap/backup lookup.
+- After adding application-protobuf decoding, a further PIN-free run decoded all
+  240/240 application payloads with zero errors. All 225 nonempty message texts
+  matched Hermes's stored text exactly. Page times: 423, 442 and 425 ms.
+- Experiment tests and `go vet` passed; `Support/install.sh` built, installed and
+  relaunched Hermes successfully. No app sync behavior was changed.
+- No Messenger JavaScript execution, WebView, DOM navigation or messaging WebSocket
+  in the experiment. The existing app ran independently during testing.
+
+This establishes native HTTP history retrieval for the tested encrypted 1:1 chat.
+Group history, attachment downloads, every message subtype, full-account restore,
+and integration with the app's import queue have not been validated. Server-side
+backup enrollment is the experiment's only intended account write. Local Hermes
+databases are read-only; results and native backup keys are in the active account's
+`history-http` directory with owner-only permissions.
 
 Sources:
 - *The Labyrinth Encrypted Message Storage Protocol*, v1 (2023-12-06): https://engineering.fb.com/wp-content/uploads/2023/12/theLabyrintHencryptedMessagestorageProtocol_12-6-2023.pdf

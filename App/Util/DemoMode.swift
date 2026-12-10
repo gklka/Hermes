@@ -43,7 +43,7 @@ final class DemoCore {
             NSLog("Demo: couldn't read demo.json: \(error)")
         }
         Accounts.showDemo((data?.accounts ?? []).map {
-            StoredAccount(key: $0.key, webStoreID: UUID(), userID: $0.userID, name: $0.name)
+            StoredAccount(key: $0.key, userID: $0.userID, name: $0.name)
         })
         emit("state", State(state: "connected", account: data?.account))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -81,8 +81,8 @@ final class DemoCore {
             }
         case "userAgent":
             result = ["userAgent": ""]
-        case "web.threadPath", "web.threadWebID":
-            result = ["path": "", "webID": ""]
+        case "threads.browserPath":
+            result = ["path": "/messages/new/"]
         case "messages.fetchOlder":
             result = ["fetched": 0, "hasMore": 0]
         default:
