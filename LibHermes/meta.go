@@ -95,6 +95,7 @@ func (c *Core) handleTable(tbl *table.LSTable) {
 	c.handlePollReferences(tbl, cs)
 	c.handlePinTables(tbl, cs)
 	c.handleReadTables(tbl, cs)
+	c.handlePresenceTables(tbl)
 
 	for _, t := range tbl.LSUpdateTypingIndicator {
 		c.emitEvent("typing", apiTypingEvent{ThreadID: c.threadID(t.ThreadKey), SenderID: id64(t.SenderId), IsTyping: t.IsTyping})

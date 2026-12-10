@@ -21,6 +21,9 @@ final class ConnectionWatcher {
         NotificationCenter.default.addObserver(
             self, selector: #selector(didBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(didResignActive), name: NSApplication.didResignActiveNotification, object: nil
+        )
     }
 
     private func pathChanged(_ path: NWPath) {
@@ -37,6 +40,11 @@ final class ConnectionWatcher {
     }
 
     @objc private func didBecomeActive() {
+        ChatStore.shared.setAppActive(true)
         ChatStore.shared.reconnectNow(reason: "app active")
+    }
+
+    @objc private func didResignActive() {
+        ChatStore.shared.setAppActive(false)
     }
 }

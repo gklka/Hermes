@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -58,6 +59,9 @@ type Core struct {
 
 	// Requests that send or change messages run one at a time, in the order they came.
 	sendQueue chan func()
+
+	// Whether the app is active, reported to Messenger on connecting (reportAppState).
+	appActive atomic.Bool
 }
 
 func NewCore(dataDir string, output ...func([]byte)) *Core {
@@ -79,6 +83,7 @@ func NewCore(dataDir string, output ...func([]byte)) *Core {
 		sendQueue: make(chan func(), 128),
 		retryNow:  make(chan struct{}, 1),
 	}
+	c.appActive.Store(true)
 	if len(output) > 0 {
 		c.output = output[0]
 	}
@@ -416,6 +421,7 @@ func (c *Core) attach(cli *messagix.Client, initialTable *table.LSTable) {
 		return
 	}
 	go c.persistCookiesPeriodically(ctx)
+	go c.runPresenceStream(ctx, cli)
 }
 
 // reconnectNow connects Messenger again at once if it's disconnected (the network came back,
@@ -492,10 +498,12 @@ func (c *Core) handleMetaEvent(ctx context.Context, rawEvt any) {
 			c.handleTable(initial)
 		}
 		go c.connectE2EE()
+		go c.reportAppState(ctx)
 		go c.backfillThreads(ctx)
 		go c.lookUpAllNames()
 	case *messagix.ReconnectedEvent:
 		c.setState(stateConnected, "")
+		go c.reportAppState(ctx)
 	case *messagix.TransientDisconnectEvent:
 		msg := ""
 		if evt.Err != nil {

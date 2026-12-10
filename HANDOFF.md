@@ -68,6 +68,7 @@ Share extension (ShareExtension/) ──App Group files + hermes:// URL──▶
 - `meta.go`: `handleTable` for LightSpeed sync tables (threads, messages, reads), the FB-key↔JID thread mapping, sync group constants (1 regular, 95 encrypted).
 - `e2ee.go`: whatsmeow events (messages, receipts, typing, presence).
 - `threads.go`: chat list paging, chat actions (mark read/unread, mute, delete, leave, block), typing and presence.
+- `presencestream.go`: contacts' active status ("Active 5m ago"), as the web app gets it: its own gateway socket (`/ws/streamcontroller`, stream method `PresenceUnifiedJSON`, which also reports you as available), opened per connection. Publishes (a full list, then changes every few minutes) are JSON (`presenceUpdates`: `userId`, `presenceStatus` 2 = active, `lastActiveTimeSeconds`) inside a Thrift compact envelope. whatsmeow's presence subscription never answers for Messenger users. `presence.go`: the app state report (foreground/background, task 123) and the LightSpeed presence table (not seen sent).
 - `history.go`: message pages and backfill from Messenger. `search.go`: Find in Chat.
 - `send.go`: sending text and files over either connection. `message_actions.go`: react, unsend, edit. `media.go`: downloads.
 - `reactions.go`: incoming reactions (and the "reaction" event for notifications). `names.go`: looking up names the sync didn't give. `themes.go`: chat themes and quick reactions.

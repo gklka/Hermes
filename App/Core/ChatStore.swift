@@ -728,6 +728,13 @@ final class ChatStore {
         try await core.call("users.block", Params(userID: userID))
     }
 
+    private struct EnabledParams: Encodable { let enabled: Bool }
+
+    /// Tells Messenger whether the app is in use (it sends contacts' active status only then).
+    func setAppActive(_ active: Bool) {
+        post("app.setActive", EnabledParams(enabled: active))
+    }
+
     /// Starts receiving the contact's online status for a 1:1 chat.
     func subscribePresence(_ threadID: String) {
         post("threads.subscribePresence", ThreadParams(threadID: threadID))
