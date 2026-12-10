@@ -135,16 +135,18 @@ def chat(cid, name, members, *, group=False, avatar=None, encrypted=False, unrea
     return c
 
 
-# --- Emma: the hero chat (photos, a link preview, a reply, tapbacks, read pictures, typing).
+# --- Emma: the hero chat (photos, a link preview, a reply, tapbacks, read pictures, typing,
+# formatting). Yesterday's messages are from before the chat was end-to-end encrypted (Messenger's
+# "mid." IDs), so Messenger's encryption notice follows them.
 E = "201"
-msg(E, E, at(1, 19, 42), "Are we still on for Saturday? 🏔️")
-cabin = msg(E, ME, at(1, 19, 45), "Yes! Booked the cabin by the lake 🏡")
-msg(E, ME, at(1, 19, 45) + 5000, "", attachments=[photo("lake.jpg", 900, 600)], reactions=[(E, "❤️")])
-msg(E, E, at(1, 19, 51), "Wow, that view 😍")
+msg(E, E, at(1, 19, 42), "Are we still on for Saturday? 🏔️", id="mid.e1")
+cabin = msg(E, ME, at(1, 19, 45), "Yes! Booked the cabin by the lake 🏡", id="mid.e2")
+msg(E, ME, at(1, 19, 45) + 5000, "", attachments=[photo("lake.jpg", 900, 600)], reactions=[(E, "❤️")], id="mid.e3")
+msg(E, E, at(1, 19, 51), "Wow, that view 😍", id="mid.e4")
 msg(E, ME, ago(46), "https://www.nps.gov/yose/planyourvisit/hiking.htm")
 msg(E, E, ago(41), "Is it close to the trailhead?",
     replyTo={"messageID": cabin["id"], "senderID": ME, "text": cabin["text"]})
-msg(E, ME, ago(38), "10 minutes by car. Mist Trail first?", reactions=[(E, "👍")])
+msg(E, ME, ago(38), "*10 minutes* by car. Mist Trail first?", reactions=[(E, "👍")])
 emma_last = msg(E, ME, ago(37), "Leaving at 7:30 sharp", isEdited=True, previousTexts=["Leaving at 8"])
 
 # --- The hiking group: a theme, a poll, tags.
@@ -171,8 +173,8 @@ msg(G, "203", at(1, 18, 20), tag, mentions=[{"offset": 0, "length": len("@Liam C
 msg(G, "204", at(1, 18, 26), "Yep, and the stove 🔥", reactions=[("203", "😆"), ("202", "👍")])
 msg(G, "202", ago(95), "Noah Fischer created a poll: Where should we hike on Saturday?", isSystem=True,
     attachments=[{"id": "poll1", "kind": "poll", "poll": poll}])
-msg(G, "202", ago(94), "Vote by tonight please 🙏")
-msg(G, ME, ago(60), "Mist Trail, obviously 😄", reactions=[("201", "🎉")])
+msg(G, "202", ago(94), "Vote by *tonight* please 🙏")
+msg(G, ME, ago(60), "Mist Trail, _obviously_ 😄", reactions=[("201", "🎉")])
 msg(G, "201", ago(12), "See you all at the trailhead 🥾")
 
 # --- Noah: calls and a shared location.

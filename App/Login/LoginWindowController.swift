@@ -137,7 +137,8 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
 
     /// Where sign-in is: earlier steps are done, this one is current. The button does what's
     /// next: turn on the extension (step 1), or open Safari again (step 2).
-    private func show(step: Int) {
+    /// Also the demo's `signin` scene.
+    func show(step: Int) {
         for (index, view) in steps.enumerated() {
             view.state = index + 1 < step ? .done : (index + 1 == step ? .current : .upcoming)
         }
@@ -241,7 +242,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - How it works
 
-    @objc private func showInfo() {
+    @objc func showInfo() {
         if let infoPopover, infoPopover.isShown {
             infoPopover.close()
             return

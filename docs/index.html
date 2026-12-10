@@ -102,6 +102,7 @@
     margin: 0;
   }
   .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+  code { font: 0.88em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--chip); padding: 0.1em 0.35em; border-radius: 5px; }
   kbd {
     font: 600 0.82em/1 -apple-system, BlinkMacSystemFont, sans-serif;
     background: var(--card);
@@ -141,6 +142,16 @@
     filter: blur(10px);
   }
   .hero .icon { width: 128px; height: 128px; margin: 0 auto 22px; filter: drop-shadow(0 10px 24px rgba(10, 124, 255, 0.28)); }
+  .badge {
+    display: inline-flex; align-items: center; gap: 10px; margin-bottom: 22px;
+    padding: 6px 16px 6px 6px; border-radius: 999px; font-size: 15px; color: var(--text);
+    background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .badge:hover { text-decoration: none; border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .badge b {
+    color: #fff; font-size: 13px; padding: 3px 10px; border-radius: 999px;
+    background: linear-gradient(100deg, var(--accent), var(--accent-2));
+  }
   .hero h1 { font-size: clamp(42px, 7vw, 76px); font-weight: 750; }
   .hero h1 .grad {
     background: linear-gradient(100deg, var(--accent), var(--accent-2));
@@ -204,6 +215,8 @@
   }
   .shot { cursor: zoom-in; margin: -4% -5%; }
   .shot img { width: 100%; }
+  /* A small window (the sign-in window) at about the size of the others' contents. */
+  .shot.narrow { margin: -4% 14%; }
   @media (max-width: 900px) {
     .feature, .feature.flip { grid-template-columns: 1fr; gap: 18px; }
     .feature.flip .text { order: 0; }
@@ -314,6 +327,7 @@
       <a class="hide-s" href="#features">Features</a>
       <a class="hide-s" href="#mac">Mac integration</a>
       <a class="hide-s" href="#how">How it works</a>
+      <a href="https://github.com/gklka/Hermes/releases">Changelog</a>
       <a href="https://github.com/gklka/Hermes">GitHub</a>
       <a class="pill" href="#download">Download</a>
     </div>
@@ -323,8 +337,9 @@
 <header class="hero">
   <div class="wrap">
     <img class="icon" src="images/icon.png" alt="Hermes app icon" width="128" height="128">
+    <a class="badge" href="#new"><b>New in 2.0</b>No more web view, not even a hidden one</a>
     <h1>Messenger, as a<br><span class="grad">real Mac app.</span></h1>
-    <p class="lead">Hermes is a free, open-source Facebook Messenger client written in Swift and AppKit. No Electron, no web page in a window: it looks and feels like Apple's Messages.</p>
+    <p class="lead">Hermes is a free, open-source Facebook Messenger client written in Swift and AppKit. No Electron, no web page in a window, no browser running in the background: it looks and feels like Apple's Messages.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/gklka/Hermes/releases/latest">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>
@@ -335,13 +350,13 @@
         Source on GitHub
       </a>
     </div>
-    <div class="meta"><span>macOS 26 or later</span><span>Apple silicon &amp; Intel</span><span>Notarized by Apple</span><span>Free, forever</span></div>
+    <div class="meta"><span>macOS 14 or later</span><span>Apple silicon &amp; Intel</span><span>Notarized by Apple</span><span>Free, forever</span></div>
 
     <div class="shot-hero reveal">
       <picture id="hero-picture">
         <source id="hero-dark-source" srcset="images/hero-dark.webp" media="(prefers-color-scheme: dark)">
         <img id="hero-img" src="images/hero-light.webp" width="2520" height="1840"
-             alt="Hermes showing a chat with a photo, a link preview, a reply, tapbacks, a read picture and the typing bubble, next to the chat list">
+             alt="Hermes showing an encrypted chat with a photo, a link preview, a reply, tapbacks, formatted text, a read picture and the typing bubble, next to the chat list">
       </picture>
     </div>
     <div class="theme-toggle" role="group" aria-label="Screenshot appearance">
@@ -351,12 +366,49 @@
 
     <div class="strip">
       <div><b>Native AppKit</b><small>Liquid Glass, source-list sidebar, Messages-style bubbles</small></div>
+      <div><b>No web view</b><small>Encrypted history restored natively with your PIN</small></div>
       <div><b>Encrypted chats</b><small>1:1, group and end-to-end encrypted, with full history</small></div>
-      <div><b>Calls</b><small>Audio and video in your browser</small></div>
       <div><b>Fast and local</b><small>Messages stored on your Mac, chats open instantly</small></div>
     </div>
   </div>
 </header>
+
+<section id="new">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <span class="eyebrow">New in Hermes 2.0</span>
+      <h2>No more web view.</h2>
+      <p>Earlier versions ran Messenger's web app in a hidden browser window to read your encrypted chats. Hermes 2.0 does it all itself, in native code: nothing runs in the background but Hermes.</p>
+    </div>
+
+    <div class="feature reveal">
+      <div class="text">
+        <h3>Your encrypted history, restored natively.</h3>
+        <p>Enter your six-digit Messenger PIN once, and Hermes restores your end-to-end encrypted chats straight from Messenger's encrypted backup.</p>
+        <ul>
+          <li>Replies, reactions, photos, videos, voice messages and files</li>
+          <li>File › Restore All Older Chats… reads every chat back to its first message, in the background</li>
+          <li>Coming from 1.x? Hermes asks for your PIN once and cleans up the old web data</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/pin.webp" width="2520" height="1840" loading="lazy" alt="The PIN prompt with six digit cells over a group chat"></div>
+    </div>
+
+    <div class="feature flip reveal">
+      <div class="text">
+        <h3>Sign in with Safari.</h3>
+        <p>Hermes has no password field. You sign in on facebook.com in Safari, as you always do, and the Hermes Sign In extension hands the session to Hermes.</p>
+        <ul>
+          <li>Your password and two-factor codes only ever go to Facebook</li>
+          <li>The extension works only on facebook.com, only while you sign in, and reads nothing you browse</li>
+          <li>The session goes to Hermes through a folder on your Mac, never over the internet</li>
+          <li>Turn the extension off once you're signed in; it's only needed to sign in again</li>
+        </ul>
+      </div>
+      <div class="shot narrow"><img src="images/signin.webp" width="1280" height="1360" loading="lazy" alt="The sign-in window: the steps of signing in with Safari, the second one current"></div>
+    </div>
+  </div>
+</section>
 
 <section id="features">
   <div class="wrap">
@@ -374,6 +426,8 @@
           <li>Tapbacks and every quick reaction Messenger has</li>
           <li>Pictures of who has read up to where</li>
           <li>The typing bubble turns into the message when it arrives</li>
+          <li>Who's active now, under their name</li>
+          <li>Messenger's formatting: <b>*bold*</b>, <i>_italic_</i>, <s>~strikethrough~</s> and <code>`code`</code></li>
           <li>Link previews, photos with Quick Look, drag and drop</li>
         </ul>
       </div>
@@ -455,7 +509,7 @@
       </figure>
       <figure>
         <div class="shot"><img src="images/hero-light.webp" width="2520" height="1840" loading="lazy" alt="The main window in light mode"></div>
-        <figcaption><b>Encrypted chats</b><span>End-to-end encrypted chats with their history and themes, once you've entered your PIN.</span></figcaption>
+        <figcaption><b>Encrypted chats</b><span>End-to-end encrypted chats with their history and themes, and Messenger's notice where a chat became encrypted.</span></figcaption>
       </figure>
     </div>
   </div>
@@ -512,7 +566,7 @@
       <div class="tile">
         <div class="glyph orange"><img src="images/symbols/circle.lefthalf.filled.png" alt=""></div>
         <b>Light and dark</b>
-        <p>Follows your Mac's appearance, with Liquid Glass throughout.</p>
+        <p>Follows your Mac's appearance, with Liquid Glass throughout on macOS 26.</p>
       </div>
     </div>
     <div class="keys reveal" aria-label="Keyboard shortcuts">
@@ -550,7 +604,7 @@
     <div class="section-head reveal">
       <span class="eyebrow">Open source</span>
       <h2>How it works.</h2>
-      <p>A Swift app on top of a Go core, built on the open-source libraries behind the mautrix Messenger bridge.</p>
+      <p>A Swift app on top of a Go core, built on the open-source libraries behind the mautrix Messenger bridge. No web view anywhere.</p>
     </div>
     <div class="how reveal">
       <div class="tile">
@@ -559,11 +613,11 @@
       </div>
       <div class="tile">
         <b>Messenger's protocol</b>
-        <p>A Go core speaks Messenger's web protocol through <a href="https://github.com/mautrix/meta">mautrix-meta</a>, and handles encrypted chats with <a href="https://github.com/tulir/whatsmeow">whatsmeow</a>.</p>
+        <p>A Go core speaks Messenger's web protocol through <a href="https://github.com/mautrix/meta">mautrix-meta</a>, handles encrypted chats with <a href="https://github.com/tulir/whatsmeow">whatsmeow</a>, and restores their history from Messenger's encrypted backup itself.</p>
       </div>
       <div class="tile">
         <b>Your data stays on your Mac</b>
-        <p>Messages, keys and your session are stored locally and go only to Meta's servers. No analytics, no other servers.</p>
+        <p>Messages, keys and your session are stored locally and go only to Meta's servers. No analytics, no servers of its own.</p>
       </div>
     </div>
   </div>
@@ -579,10 +633,10 @@
         Download the latest version
       </a>
     </div>
-    <div class="meta">macOS 26 or later, on an Apple silicon or Intel Mac</div>
+    <div class="meta">macOS 14 or later, on an Apple silicon or Intel Mac · <a href="https://github.com/gklka/Hermes/releases">What's new in each version</a></div>
     <div class="steps reveal">
       <div><i>1</i><b>Install</b><p>Open the DMG and drag Hermes to Applications.</p></div>
-      <div><i>2</i><b>Log in</b><p>Sign in with your Facebook account on facebook.com's own login page.</p></div>
+      <div><i>2</i><b>Sign in</b><p>Turn on Hermes Sign In in Safari, then sign in to Facebook there as usual.</p></div>
       <div><i>3</i><b>Restore</b><p>Choose Restore Encrypted Chats… and enter your Messenger PIN once.</p></div>
     </div>
 

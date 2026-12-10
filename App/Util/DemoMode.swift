@@ -136,6 +136,8 @@ final class DemoDirector {
     private var timer: Timer?
     /// The menu `accountmenu` opened (it stays open until `closewindows`).
     private var openMenu: NSMenu?
+    /// The sign-in window `signin` opened.
+    private var login: LoginWindowController?
 
     func start() {
         guard DemoMode.isOn else { return }
@@ -226,6 +228,8 @@ final class DemoDirector {
         case "closewindows":
             openMenu?.cancelTracking()
             openMenu = nil
+            login?.close()
+            login = nil
             ChatWindowController.closeAll()
             for window in NSApp.windows where window is NSPanel { window.orderOut(nil) }
             for window in NSApp.windows {
@@ -236,6 +240,36 @@ final class DemoDirector {
             }
         case "members":
             main?.showMembers(nil)
+        case "hidemain":
+            // `select` shows it again.
+            main?.window?.orderOut(nil)
+        case "signin":
+            // signin <step> [info]: the sign-in window at that step (it doesn't open Safari),
+            // with How does this work? open.
+            let controller = LoginWindowController { _ in }
+            login = controller
+            controller.show(step: Int(parts.first ?? "") ?? 1)
+            controller.window?.center()
+            controller.window?.makeKeyAndOrderFront(nil)
+            // No focus ring on How does this work? (with keyboard navigation on).
+            controller.window?.makeFirstResponder(nil)
+            NSApp.activate()
+            if parts.contains("info") {
+                try? await Task.sleep(for: .milliseconds(300))
+                controller.showInfo()
+            }
+        case "pin":
+            // pin <digits>: the PIN prompt over the main window, with some digits typed.
+            guard let window = main?.window else { return }
+            let (alert, field) = EncryptedHistoryImporter.pinAlert(reason: nil)
+            alert.beginSheetModal(for: window) { _ in }
+            for digit in argument {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                             windowNumber: alert.window.windowNumber, context: nil,
+                                             characters: String(digit), charactersIgnoringModifiers: String(digit),
+                                             isARepeat: false, keyCode: 0)
+                if let event { field.keyDown(with: event) }
+            }
         case "call":
             // call <thread>: an incoming call from that chat.
             guard let conversation = ChatStore.shared.conversation(argument) else { return }

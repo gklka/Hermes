@@ -178,23 +178,7 @@ final class EncryptedHistoryImporter {
                 else if restoreAll { restoreAllOlderChats() }
                 return
             }
-            let alert = NSAlert()
-            alert.messageText = "Enter your PIN to restore your chats"
-            alert.informativeText = (reason ?? "Your encrypted chats’ history is unlocked with your six-digit Messenger PIN.")
-                + " An incorrect PIN uses one of Messenger’s limited recovery attempts."
-            let symbol = NSImage.SymbolConfiguration(pointSize: 44, weight: .regular)
-                .applying(.init(paletteColors: [.white, .controlAccentColor]))
-            alert.icon = NSImage(systemSymbolName: "ellipsis.rectangle.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(symbol)
-            // Six cells, like Messenger's own restore screen; the sixth digit restores.
-            let field = PINCodeView()
-            alert.accessoryView = field
-            let restore = alert.addButton(withTitle: "Restore")
-            alert.addButton(withTitle: "Cancel")
-            restore.isEnabled = false
-            field.onChange = { restore.isEnabled = $0.count == PINCodeView.length }
-            field.onComplete = { _ in restore.performClick(nil) }
-            alert.window.initialFirstResponder = field
+            let (alert, field) = Self.pinAlert(reason: reason)
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             struct Params: Encodable { let pin: String }
             let pin = field.pin
@@ -218,6 +202,28 @@ final class EncryptedHistoryImporter {
             } catch { showError(error.localizedDescription) }
         }
     }
+    /// The PIN prompt (also the demo's `pin` scene): its first button restores.
+    static func pinAlert(reason: String?) -> (NSAlert, PINCodeView) {
+        let alert = NSAlert()
+        alert.messageText = "Enter your PIN to restore your chats"
+        alert.informativeText = (reason ?? "Your encrypted chats’ history is unlocked with your six-digit Messenger PIN.")
+            + " An incorrect PIN uses one of Messenger’s limited recovery attempts."
+        let symbol = NSImage.SymbolConfiguration(pointSize: 44, weight: .regular)
+            .applying(.init(paletteColors: [.white, .controlAccentColor]))
+        alert.icon = NSImage(systemSymbolName: "ellipsis.rectangle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(symbol)
+        // Six cells, like Messenger's own restore screen; the sixth digit restores.
+        let field = PINCodeView()
+        alert.accessoryView = field
+        let restore = alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Cancel")
+        restore.isEnabled = false
+        field.onChange = { restore.isEnabled = $0.count == PINCodeView.length }
+        field.onComplete = { _ in restore.performClick(nil) }
+        alert.window.initialFirstResponder = field
+        return (alert, field)
+    }
+
     private func showError(_ message: String) {
         let alert = NSAlert()
         alert.messageText = "Encrypted history could not be restored"

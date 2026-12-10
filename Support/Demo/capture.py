@@ -38,6 +38,9 @@ SCENES = {
     "window": ["appearance light", *MAIN, f"select {EMMA}", f"window {GROUP}", "wait 300", "size 540 720"],
     "members": ["appearance dark", *MAIN, f"select {GROUP}", "wait 1000", "members"],
     "edits": ["appearance light", *MAIN, f"select {EMMA}", "wait 1000", "edits m8"],
+    # Without How does this work?: its popover is glass, which would show what's behind the app.
+    "signin": ["appearance light", "closewindows", "hidemain", "signin 2", "wait 800"],
+    "pin": ["appearance dark", *MAIN, f"select {GROUP}", "wait 1500", "pin 314"],
     # Menus are drawn in the Mac's appearance (not the app's): take it with the Mac in dark mode.
     "accounts": ["appearance dark", *MAIN, f"select {EMMA}", "wait 1500", "accountmenu"],
 }
