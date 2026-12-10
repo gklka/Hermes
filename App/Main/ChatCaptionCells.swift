@@ -68,7 +68,7 @@ final class CaptionCellView: NSTableCellView {
 /// Shown in encrypted chats whose history hasn't been restored in Messenger web yet.
 final class RestoreCellView: NSTableCellView {
     private let label = NSTextField(wrappingLabelWithString: "🔒 End-to-end encrypted. Restore your encrypted chats with your PIN to see earlier messages.")
-    private let button = NSButton(title: "Restore Encrypted Chats…", target: nil, action: #selector(AppDelegate.showWebSync(_:)))
+    private let button = NSButton(title: "Restore Encrypted Chats…", target: nil, action: #selector(AppDelegate.showEncryptedRestore(_:)))
     private var widthConstraint: NSLayoutConstraint?
 
     init() {

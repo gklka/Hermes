@@ -7,20 +7,12 @@
 	<array>
 		<string>$(APP_GROUP_ID)</string>
 	</array>
-	<!-- The hardened runtime (needed for notarization) allows these only when asked for:
-	     calls (CallManager) and contact cards (ContactCards). -->
-	<key>com.apple.security.device.audio-input</key>
-	<true/>
-	<key>com.apple.security.device.camera</key>
-	<true/>
+	<!-- Contact cards (ContactCards). Calls use the user's browser. -->
 	<key>com.apple.security.personal-information.addressbook</key>
 	<true/>
 	<!-- Notifications with the sender's picture, badged with the app icon (Notifier). Needs a
 	     provisioning profile, so a paid team; with a free one, remove it. -->
 	<key>com.apple.developer.usernotifications.communication</key>
-	<true/>
-	<!-- Safari Automation is used for explicitly requested Messenger history imports. -->
-	<key>com.apple.security.automation.apple-events</key>
 	<true/>
 </dict>
 </plist>

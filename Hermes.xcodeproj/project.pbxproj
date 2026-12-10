@@ -10,6 +10,7 @@
 		AA000000000000000000002D /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000020 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AAD0000000000000000000E1 /* HermesWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AAD0000000000000000000E3 /* HermesWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA0000000000000000000042 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000041 /* Sparkle */; };
+		AAE000000000000000000001 /* SafariSignIn.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AAE000000000000000000003 /* SafariSignIn.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -27,6 +28,13 @@
 			remoteGlobalIDString = AAD0000000000000000000EA;
 			remoteInfo = HermesWidget;
 		};
+		AAE000000000000000000002 /* PBXContainerItemProxy */ = {
+            isa = PBXContainerItemProxy;
+            containerPortal = AA000000000000000000000B /* Project object */;
+            proxyType = 1;
+            remoteGlobalIDString = AAE000000000000000000008;
+            remoteInfo = SafariSignIn;
+        };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -38,6 +46,7 @@
 			files = (
 				AA000000000000000000002D /* ShareExtension.appex in Embed Foundation Extensions */,
 				AAD0000000000000000000E1 /* HermesWidget.appex in Embed Foundation Extensions */,
+				AAE000000000000000000001 /* SafariSignIn.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -56,6 +65,7 @@
 		AA0000000000000000000010 /* build-core.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-core.sh"; sourceTree = "<group>"; };
 		AA0000000000000000000011 /* Hermes-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Hermes-Bridging-Header.h"; sourceTree = "<group>"; };
 		AA0000000000000000000031 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		AAE000000000000000000003 /* SafariSignIn.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SafariSignIn.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -64,6 +74,7 @@
 		AA0000000000000000000021 /* ShareExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ShareExtension; sourceTree = "<group>"; };
 		AA0000000000000000000022 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
 		AAD0000000000000000000E6 /* WidgetExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; path = WidgetExtension; sourceTree = "<group>"; };
+		AAE000000000000000000004 /* SafariSignInExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; path = SafariSignInExtension; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -89,6 +100,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AAE000000000000000000005 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -98,6 +110,7 @@
 				AA0000000000000000000002 /* App */,
 				AA0000000000000000000021 /* ShareExtension */,
 				AAD0000000000000000000E6 /* WidgetExtension */,
+				AAE000000000000000000004 /* SafariSignInExtension */,
 				AA0000000000000000000022 /* Shared */,
 				AA0000000000000000000012 /* Core */,
 				AA0000000000000000000013 /* Support */,
@@ -111,6 +124,7 @@
 				AA0000000000000000000001 /* Hermes.app */,
 				AA0000000000000000000020 /* ShareExtension.appex */,
 				AAD0000000000000000000E3 /* HermesWidget.appex */,
+				AAE000000000000000000003 /* SafariSignIn.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -148,6 +162,7 @@
 			dependencies = (
 				AA000000000000000000002B /* PBXTargetDependency */,
 				AAD0000000000000000000EB /* PBXTargetDependency */,
+				AAE000000000000000000009 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000002 /* App */,
@@ -203,6 +218,25 @@
 			productReference = AAD0000000000000000000E3 /* HermesWidget.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		AAE000000000000000000008 /* SafariSignIn */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = AAE00000000000000000000A /* Build configuration list for SafariSignIn */;
+            buildPhases = (
+                AAE000000000000000000007 /* Sources */,
+                AAE000000000000000000005 /* Frameworks */,
+                AAE000000000000000000006 /* Resources */,
+            );
+            buildRules = ();
+            dependencies = ();
+            fileSystemSynchronizedGroups = (
+                AAE000000000000000000004 /* SafariSignInExtension */,
+                AA0000000000000000000022 /* Shared */,
+            );
+            name = SafariSignIn;
+            productName = SafariSignIn;
+            productReference = AAE000000000000000000003 /* SafariSignIn.appex */;
+            productType = "com.apple.product-type.app-extension";
+        };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -244,6 +278,7 @@
 				AA0000000000000000000006 /* Hermes */,
 				AA0000000000000000000023 /* ShareExtension */,
 				AAD0000000000000000000EA /* HermesWidget */,
+				AAE000000000000000000008 /* SafariSignIn */,
 			);
 		};
 /* End PBXProject section */
@@ -270,6 +305,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AAE000000000000000000006 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -318,6 +354,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AAE000000000000000000007 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -331,6 +368,7 @@
 			target = AAD0000000000000000000EA /* HermesWidget */;
 			targetProxy = AAD0000000000000000000E2 /* PBXContainerItemProxy */;
 		};
+		AAE000000000000000000009 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = AAE000000000000000000008 /* SafariSignIn */; targetProxy = AAE000000000000000000002 /* PBXContainerItemProxy */; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -391,7 +429,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Core/build";
@@ -404,7 +442,7 @@
 					"@executable_path/../Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/Core/build";
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				OTHER_LDFLAGS = (
 					"-lmmcore",
 					"-lresolv",
@@ -432,7 +470,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Core/build";
@@ -445,7 +483,7 @@
 					"@executable_path/../Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/Core/build";
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				OTHER_LDFLAGS = (
 					"-lmmcore",
 					"-lresolv",
@@ -471,7 +509,7 @@
 				CODE_SIGN_ENTITLEMENTS = Support/ShareExtension.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Support/ShareExtension-Info.plist";
@@ -481,7 +519,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Hermes.ShareExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -498,7 +536,7 @@
 				CODE_SIGN_ENTITLEMENTS = Support/ShareExtension.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Support/ShareExtension-Info.plist";
@@ -508,7 +546,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Hermes.ShareExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -525,7 +563,7 @@
 				CODE_SIGN_ENTITLEMENTS = Support/Widget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Support/Widget-Info.plist";
@@ -535,7 +573,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Hermes.Widget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -552,7 +590,7 @@
 				CODE_SIGN_ENTITLEMENTS = Support/Widget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Support/Widget-Info.plist";
@@ -562,7 +600,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Hermes.Widget";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -573,6 +611,50 @@
 			};
 			name = Release;
 		};
+		AAE00000000000000000000B /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Support/SafariSignIn.entitlements;
+                CODE_SIGN_IDENTITY = "Apple Development";
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 27;
+                ENABLE_HARDENED_RUNTIME = YES;
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = "Support/SafariSignIn-Info.plist";
+                INFOPLIST_KEY_CFBundleDisplayName = "Hermes Sign In";
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);
+                MARKETING_VERSION = 1.1.2;
+                PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Hermes.SafariSignIn";
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_EMIT_LOC_STRINGS = NO;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Debug;
+        };
+		AAE00000000000000000000C /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Support/SafariSignIn.entitlements;
+                CODE_SIGN_IDENTITY = "Apple Development";
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 27;
+                ENABLE_HARDENED_RUNTIME = YES;
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = "Support/SafariSignIn-Info.plist";
+                INFOPLIST_KEY_CFBundleDisplayName = "Hermes Sign In";
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks",);
+                MARKETING_VERSION = 1.1.2;
+                PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).Hermes.SafariSignIn";
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_EMIT_LOC_STRINGS = NO;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Release;
+        };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -612,6 +694,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		AAE00000000000000000000A /* Build configuration list for SafariSignIn */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (
+                AAE00000000000000000000B /* Debug */,
+                AAE00000000000000000000C /* Release */,
+            );
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */

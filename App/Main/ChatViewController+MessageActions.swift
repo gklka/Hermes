@@ -351,7 +351,7 @@ extension ChatViewController: MessageCellDelegate {
         if expandedEdits.remove(message.id) == nil {
             expandedEdits.insert(message.id)
         }
-        reload()
+        reload(keepCells: true)
     }
 
     func messageCellDidClickFailure(_ message: ChatMessage) {

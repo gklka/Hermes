@@ -33,6 +33,14 @@ final class ChatStore {
     /// Message requests (someone you're not connected with wrote), most recent first.
     private(set) var requests: [Conversation] = []
     private var conversationsByID: [String: Conversation] = [:]
+    private var conversationRevision: UInt64 = 0
+    private var conversationChanges: [String: UInt64] = [:]
+    private var conversationListRequest: UInt64 = 0
+
+    private func noteConversationChange(_ id: String) {
+        conversationRevision &+= 1
+        conversationChanges[id] = conversationRevision
+    }
     /// Whether the chat list is complete enough to open its first chat: saved chats were loaded
     /// at launch, or (after a new login) Messenger's chat lists were read. Until then, the
     /// first chat may be just the first one synced.
@@ -171,6 +179,9 @@ final class ChatStore {
         conversations = []
         requests = []
         conversationsByID = [:]
+        conversationChanges = [:]
+        conversationRevision = 0
+        conversationListRequest &+= 1
         messagesByThread = [:]
         hasMoreHistory = [:]
         typing = [:]
@@ -189,9 +200,15 @@ final class ChatStore {
     }
 
     func loadConversations() async {
+        conversationListRequest &+= 1
+        let request = conversationListRequest
+        let revision = conversationRevision
         do {
             let list = try await core.call("threads.list", as: [Conversation].self)
-            conversationsByID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+            guard request == conversationListRequest else { return }
+            let snapshot = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+            conversationsByID = ConversationSnapshot.merge(snapshot, current: conversationsByID,
+                changes: conversationChanges, since: revision)
             if !list.isEmpty { isChatListLoaded = true }
             resortConversations()
         } catch {
@@ -215,6 +232,7 @@ final class ChatStore {
         struct Params: Encodable { let userID: String }
         let conversation = try await core.call("threads.open", Params(userID: userID), as: Conversation.self)
         conversationsByID[conversation.id] = conversation
+        noteConversationChange(conversation.id)
         resortConversations()
         return display(conversation)
     }
@@ -224,6 +242,7 @@ final class ChatStore {
         struct Params: Encodable { let userIDs: [String] }
         let conversation = try await core.call("threads.createGroup", Params(userIDs: userIDs), as: Conversation.self)
         conversationsByID[conversation.id] = conversation
+        noteConversationChange(conversation.id)
         resortConversations()
         return display(conversation)
     }
@@ -275,7 +294,7 @@ final class ChatStore {
     }
 
     /// Conversation › Refresh: throws away the chat's stored messages and loads them again from
-    /// Messenger (an encrypted chat's history from Messenger web).
+    /// Messenger through LibHermes, including encrypted history.
     func resync(_ threadID: String) async {
         do {
             try await core.call("threads.resync", ThreadParams(threadID: threadID))
@@ -287,9 +306,9 @@ final class ChatStore {
         hasMoreHistory[threadID] = nil
         notify(.messages(threadID: threadID))
         // First, so the page below doesn't fetch the server's history (an encrypted chat's
-        // unencrypted past) before the web app has read the latest.
+        // unencrypted past) before the native archive has loaded its latest page.
         if conversationsByID[threadID]?.isEncrypted == true {
-            WebHistoryImporter.shared.reimport(threadID: threadID)
+            EncryptedHistoryImporter.shared.reimport(threadID: threadID)
         }
         await loadPage(threadID, before: nil)
         fetchedExtras.remove(threadID)
@@ -300,6 +319,18 @@ final class ChatStore {
     /// fetched into the database since, e.g. by a search).
     func resetHistoryEnd(_ threadID: String) {
         hasMoreHistory[threadID] = nil
+    }
+
+    /// Archive events update stored rows; reveal them through the next local page
+    /// so a distant archive page cannot jump over cached, undisplayed messages.
+    func historyPageLoaded(_ threadID: String) async {
+        resetHistoryEnd(threadID)
+        guard messagesByThread[threadID] != nil else { return }
+        if messagesByThread[threadID]?.isEmpty == true {
+            await loadPage(threadID, before: nil)
+        } else {
+            await loadOlderMessages(threadID)
+        }
     }
 
     /// Whether the chat has older messages to load (stored, or on Messenger).
@@ -389,9 +420,11 @@ final class ChatStore {
         struct Params: Encodable { let threadID: String; let before: Int64?; let limit: Int; let noServer: Bool }
         loadingHistory.insert(threadID)
         defer { loadingHistory.remove(threadID) }
-        // An encrypted chat's server history is its unencrypted past: not before the web app has
-        // read the newer, encrypted history back to its start.
-        let noServer = conversationsByID[threadID]?.isEncrypted == true && WebHistoryImporter.shared.holdsServerHistory(threadID)
+        let activity = before.map { _ in
+            EncryptedHistoryImporter.shared.beginActivity(threadID: threadID, title: "Older saved messages", status: "Reading saved messages…")
+        }
+        // Read the encrypted archive before continuing into the conversation's unencrypted past.
+        let noServer = conversationsByID[threadID]?.isEncrypted == true && EncryptedHistoryImporter.shared.holdsServerHistory(threadID)
         do {
             let page = try await core.call(
                 "messages.list", Params(threadID: threadID, before: before, limit: 50, noServer: noServer), as: MessagesPage.self
@@ -399,11 +432,16 @@ final class ChatStore {
             hasMoreHistory[threadID] = page.hasMore
             var existing = messagesByThread[threadID] ?? []
             let known = Set(existing.map(\.id))
+            if let activity {
+                let count = page.messages.filter { !known.contains($0.id) }.count
+                EncryptedHistoryImporter.shared.finishActivity(activity, status: "Loaded \(count) saved messages")
+            }
             existing.append(contentsOf: page.messages.filter { !known.contains($0.id) })
             existing.sort { $0.timestamp < $1.timestamp }
             messagesByThread[threadID] = existing
             notify(.messages(threadID: threadID))
         } catch {
+            if let activity { EncryptedHistoryImporter.shared.finishActivity(activity, status: "", error: error.localizedDescription) }
             core.log("messages.list failed: \(error)")
         }
     }
@@ -572,6 +610,7 @@ final class ChatStore {
         if conversation.unreadCount > 0 {
             conversation.unreadCount = 0
             conversationsByID[threadID] = conversation
+            noteConversationChange(threadID)
             resortConversations()
         } else if !hadUnseenReactions {
             return
@@ -666,6 +705,7 @@ final class ChatStore {
         // One of your chats now, right away (the core's update comes after), so selecting it
         // shows it in the chat list.
         conversationsByID[threadID]?.requestList = nil
+        noteConversationChange(threadID)
         resortConversations()
         flushChanges()
     }
@@ -747,8 +787,13 @@ final class ChatStore {
         case "thread":
             guard let conversation = core.decodeEvent(Conversation.self, from: payload) else { return }
             conversationsByID[conversation.id] = conversation
+            noteConversationChange(conversation.id)
             resortConversations()
 
+        case "historyActivity":
+            if let activity = core.decodeEvent(HistoryActivityEvent.self, from: payload) {
+                EncryptedHistoryImporter.shared.handleActivity(activity)
+            }
         case "threadsLoaded":
             guard !isChatListLoaded else { return }
             isChatListLoaded = true
@@ -757,13 +802,14 @@ final class ChatStore {
         case "threadRemoved":
             guard let event = core.decodeEvent(ThreadRemovedEvent.self, from: payload) else { return }
             conversationsByID[event.threadID] = nil
+            noteConversationChange(event.threadID)
             messagesByThread[event.threadID] = nil
             resortConversations()
 
-        case "message":
+        case "message", "historyMessage":
             guard let message = core.decodeEvent(ChatMessage.self, from: payload) else { return }
-            upsert(message)
-            messageEvents.send(message)
+            upsert(message, historical: name == "historyMessage")
+            if name == "message" { messageEvents.send(message) }
 
         case "incomingCall":
             guard let account, let event = core.decodeEvent(IncomingCallEvent.self, from: payload) else { return }
@@ -821,6 +867,7 @@ final class ChatStore {
                   let index = conversation.participants.firstIndex(where: { $0.id == event.readerID }) else { return }
             conversation.participants[index].readWatermark = event.timestamp
             conversationsByID[event.threadID] = conversation
+            noteConversationChange(event.threadID)
             notify(.messages(threadID: event.threadID))
 
         default:
@@ -828,7 +875,7 @@ final class ChatStore {
         }
     }
 
-    private func upsert(_ message: ChatMessage) {
+    private func upsert(_ message: ChatMessage, historical: Bool = false) {
         // Only keep messages for threads the UI has opened; the list view only needs the snippet.
         guard var list = messagesByThread[message.threadID] else { return }
         if let index = list.firstIndex(where: { $0.id == message.id }) {
@@ -838,6 +885,11 @@ final class ChatStore {
             if message.pendingID == nil { message.pendingID = list[index].pendingID }
             list[index] = message
         } else {
+            if !HistoryMessageWindow.canInsert(timestamp: message.timestamp, oldestLoaded: list.first?.timestamp, historical: historical) {
+                resetHistoryEnd(message.threadID)
+                notify(.messages(threadID: message.threadID))
+                return
+            }
             // A confirmed outgoing message carries the ID of its local echo; replace the echo.
             if let pendingID = message.pendingID, pendingID != message.id {
                 list.removeAll { $0.id == pendingID }

@@ -83,7 +83,6 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
         let count = { self.store.requests.count { $0.requestList == tab } }
         let before = count()
         isLoadingMore = true
-        if !WebSyncController.loadsOnDemand { WebChatImporter.shared.loadMore() }
         Task {
             await store.loadRequests(tab, more: true)
             // The page's chats arrive shortly after, over the connection.
@@ -206,18 +205,18 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(loadWebChatsOnScroll), name: NSScrollView.didLiveScrollNotification, object: scrollView
+            self, selector: #selector(loadChatsOnScroll), name: NSScrollView.didLiveScrollNotification, object: scrollView
         )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(listedChatsChanged), name: WebChatImporter.listedChatsDidChange, object: nil
+            self, selector: #selector(listedChatsChanged), name: ChatDiscovery.listedChatsDidChange, object: nil
         )
         // So the chats' menus know who has a contact card (only if access was given before).
         ContactCards.shared.prepare()
         NotificationCenter.default.addObserver(
-            self, selector: #selector(updateLoadingRow), name: WebHistoryImporter.activityDidChange, object: WebChatImporter.shared
+            self, selector: #selector(updateLoadingRow), name: EncryptedHistoryImporter.activityDidChange, object: ChatDiscovery.shared
         )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(updateRestoreBanner), name: WebHistoryImporter.activityDidChange, object: WebHistoryImporter.shared
+            self, selector: #selector(updateRestoreBanner), name: EncryptedHistoryImporter.activityDidChange, object: EncryptedHistoryImporter.shared
         )
         reload()
     }
@@ -264,15 +263,8 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
         isReloading = true
         defer { isReloading = false }
         let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
-        var conversations = filter == .requests ? store.requests : store.conversations
-        // As many chats as Messenger web's list has loaded (scrolling to the bottom loads more),
-        // and the open one; searching finds them all, and so does Unread (the Dock badge counts
-        // unread chats further down too).
-        let listed = WebChatImporter.shared.listedChats
-        if query.isEmpty, listed > 0, filter != .requests, filter != .unread {
-            let selectedIndex = selectedID.flatMap { id in conversations.firstIndex { $0.id == id } } ?? -1
-            conversations = Array(conversations.prefix(max(listed, selectedIndex + 1)))
-        }
+        let conversations = filter == .requests ? store.requests : store.conversations
+        // Native thread paging supplies the entire stored list.
         rows = conversations.filter {
             // The open chat stays under Unread once it's read, instead of vanishing while you read it.
             (filter.includes($0) || filter == .unread && $0.id == selectedID)
@@ -280,8 +272,8 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
                 // Ignoring case and accents: "peter" finds "Péter".
                 && (query.isEmpty || $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil)
         }
-        showsLoadingRow = WebChatImporter.shared.isLoadingMoreChats && query.isEmpty
-        showsRestoreBanner = WebHistoryImporter.shared.isRestoreNeeded && query.isEmpty && filter != .requests
+        showsLoadingRow = ChatDiscovery.shared.isLoadingMoreChats && query.isEmpty
+        showsRestoreBanner = EncryptedHistoryImporter.shared.isRestoreNeeded && query.isEmpty && filter != .requests
         // Chats that arrive, move up or go are animated; another search, filter or request tab
         // replaces the list.
         let oldIDs = rowIDs
@@ -295,11 +287,6 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
             // The rows that stayed show their chats' changes (new message, read, name).
             let visible = tableView.rows(in: tableView.visibleRect)
             tableView.reloadData(forRowIndexes: IndexSet(integersIn: Range(visible) ?? 0..<0), columnIndexes: IndexSet(integer: 0))
-        }
-        // Keep automatic paging for short lists in the existing background mode.
-        if !WebSyncController.loadsOnDemand, query.isEmpty, filter == .all, listed > 0,
-           tableView.bounds.height <= scrollView.contentView.bounds.height {
-            WebChatImporter.shared.loadMore()
         }
         if query.isEmpty, filter == .requests, tableView.bounds.height <= scrollView.contentView.bounds.height {
             loadMoreRequests()
@@ -327,7 +314,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     private lazy var restoreBanner = RestoreBannerView()
 
     @objc private func updateRestoreBanner() {
-        let shows = WebHistoryImporter.shared.isRestoreNeeded && searchField.stringValue.isEmpty && filter != .requests
+        let shows = EncryptedHistoryImporter.shared.isRestoreNeeded && searchField.stringValue.isEmpty && filter != .requests
         if shows != showsRestoreBanner { reload() }
     }
 
@@ -359,7 +346,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     private var showsLoadingRow = false
 
     @objc private func updateLoadingRow() {
-        let loading = WebChatImporter.shared.isLoadingMoreChats && searchField.stringValue.isEmpty
+        let loading = ChatDiscovery.shared.isLoadingMoreChats && searchField.stringValue.isEmpty
         guard loading != showsLoadingRow else { return }
         showsLoadingRow = loading
         rowIDs = currentRowIDs()
@@ -390,10 +377,10 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
         }
     }
 
-    @objc private func loadWebChatsOnScroll() {
-        guard WebSyncController.loadsOnDemand, filter == .all, searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty,
+    @objc private func loadChatsOnScroll() {
+        guard filter == .all, searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty,
               scrollView.contentView.bounds.maxY > tableView.bounds.height - 400 else { return }
-        WebChatImporter.shared.loadMore()
+        ChatDiscovery.shared.loadMore()
     }
 
     // MARK: - Context menu
@@ -754,11 +741,11 @@ final class ConversationCellView: NSTableCellView {
                 : conversation.participants.first { $0.id == sender }?.name ?? (conversation.isGroup ? "Someone" : conversation.name)
             snippetLabel.stringValue = "\(who) unsent a message"
         } else if conversation.snippetSenderID == selfID, !conversation.snippet.isEmpty {
-            snippetLabel.stringValue = "You: \(conversation.snippet)"
+            snippetLabel.stringValue = "You: \(MessageFormatting.plainText(conversation.snippet))"
         } else if conversation.snippet.isEmpty, conversation.isEncrypted {
             snippetLabel.stringValue = "End-to-end encrypted chat"
         } else {
-            snippetLabel.stringValue = conversation.snippet
+            snippetLabel.stringValue = MessageFormatting.plainText(conversation.snippet)
         }
         nameLabel.font = .systemFont(ofSize: 13, weight: isUnread ? .bold : .semibold)
         // Set here too (not only in backgroundStyle.didSet): a reused cell may keep the same

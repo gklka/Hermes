@@ -25,13 +25,6 @@
 	<!-- Show Contact Card and Add to Contacts: the people you chat with in your contacts (ContactCards). -->
 	<key>NSContactsUsageDescription</key>
 	<string>Hermes finds the people you chat with in your contacts to show their contact cards, and adds them when you ask.</string>
-	<!-- Audio and video calls (CallManager). -->
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Hermes uses the microphone for Messenger calls.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Hermes uses the camera for Messenger video calls.</string>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>Hermes reads Messenger history in Safari when you explicitly choose a Safari import or cache action.</string>
 	<!-- Updates (Sparkle): the latest GitHub release's appcast.xml (Support/release-appcast.sh).
 	     Its private key is in the login Keychain of the machine that made it (generate_keys). -->
 	<key>SUFeedURL</key>

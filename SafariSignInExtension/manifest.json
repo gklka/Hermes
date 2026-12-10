@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "Hermes Sign In",
+  "version": "1.0",
+  "icons": {"128": "icon.png"},
+  "description": "Connect your Facebook sign-in to Hermes automatically, only when you start signing in from Hermes.",
+  "permissions": ["cookies", "nativeMessaging", "storage", "webNavigation", "https://*.facebook.com/*"],
+  "background": {"scripts": ["background.js"], "persistent": false},
+  "content_scripts": [{"matches": ["https://*.facebook.com/*"], "js": ["signin.js"], "run_at": "document_idle"}],
+  "browser_action": {"default_title": "Hermes Sign In", "default_popup": "permission.html", "default_icon": "icon.png"}
+}

@@ -1,12 +1,12 @@
 import AppKit
 
 /// An incoming call, in the top-right corner of the screen like FaceTime's: the caller, and the
-/// buttons of the web app's call dialog (red ones decline, green ones answer).
+/// buttons to open Messenger in the browser or dismiss the banner.
 final class IncomingCallPanel: NSPanel {
     struct Button: Decodable {
-        /// Its position among the dialog's buttons (marked in the page).
+        /// Stable action identifier.
         let index: Int
-        /// In the account's language.
+        /// Native action label.
         let label: String
         /// "decline", "accept", "open" or "" (unknown).
         let tone: String
