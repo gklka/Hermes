@@ -60,6 +60,10 @@ type Core struct {
 	// Requests that send or change messages run one at a time, in the order they came.
 	sendQueue chan func()
 
+	// Link pictures and video thumbnails already asked for this launch ("<message>/<attachment>"),
+	// by loadMissingPictures.
+	pictureLoads sync.Map
+
 	// Whether the app is active, reported to Messenger on connecting (reportAppState).
 	appActive atomic.Bool
 }

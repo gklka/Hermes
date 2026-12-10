@@ -41,7 +41,44 @@ func (c *Core) listMessages(threadID string, before int64, limit int, noServer b
 		}
 		go c.backfill(threadID, refTs, refID)
 	}
+	c.loadMissingPictures(rows)
 	return c.messagesPage(rows, len(rows) >= limit || canBackfill)
+}
+
+// loadMissingPictures downloads what the page's encrypted messages show but don't have yet: a
+// link card's picture, a video's thumbnail. Messages restored from the encrypted backup skip them
+// (that would be thousands of downloads at once), so they load here, when a chat shows them; the
+// message is updated once each arrives. Each is tried once per launch, one at a time.
+func (c *Core) loadMissingPictures(rows []*messageRow) {
+	var loads []func()
+	for _, row := range rows {
+		for _, attachment := range row.Attachments {
+			if attachment.PreviewURL != "" {
+				continue
+			}
+			var load func(messageID, attachmentID string)
+			switch {
+			case attachment.Kind == kindLink && attachment.WA != nil:
+				load = c.loadLinkPicture
+			case attachment.Kind == kindVideo && attachment.ThumbnailWA != nil:
+				load = c.loadVideoThumbnail
+			default:
+				continue
+			}
+			if _, tried := c.pictureLoads.LoadOrStore(row.ID+"/"+attachment.ID, struct{}{}); !tried {
+				messageID, attachmentID := row.ID, attachment.ID
+				loads = append(loads, func() { load(messageID, attachmentID) })
+			}
+		}
+	}
+	if len(loads) == 0 {
+		return
+	}
+	go func() {
+		for _, load := range loads {
+			load()
+		}
+	}()
 }
 
 func (c *Core) messagesPage(rows []*messageRow, hasMore bool) apiMessagesPage {
