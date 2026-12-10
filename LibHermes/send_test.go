@@ -62,3 +62,11 @@ func TestFacebookSendMentionsRejectsInvalidEveryone(t *testing.T) {
 		})
 	}
 }
+
+func TestExtensionForVoiceMessages(t *testing.T) {
+	for _, mimeType := range []string{"audio/opus", "audio/ogg", "audio/ogg; codecs=opus"} {
+		if got := extensionFor(mimeType); got != ".ogg" {
+			t.Errorf("extensionFor(%q) = %q, want .ogg", mimeType, got)
+		}
+	}
+}

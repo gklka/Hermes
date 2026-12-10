@@ -374,7 +374,7 @@ func fillConsumerContent(row *messageRow, content *waConsumerApplication.Consume
 			return false
 		}
 		a := waAttachment(attachmentID(), kindAudio, transport.GetIntegral().GetTransport(), whatsmeow.MediaAudio)
-		a.Filename = a.ID + extensionFor(a.MimeType)
+		a.Filename = a.ID + firstNonEmpty(extensionFor(a.MimeType), ".ogg")
 		row.Attachments = append(row.Attachments, a)
 	case content.GetDocumentMessage() != nil:
 		doc := content.GetDocumentMessage()
