@@ -287,6 +287,8 @@ final class LocationCardView: NSView {
         let options = MKMapSnapshotter.Options()
         options.region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 800, longitudinalMeters: 800)
         options.size = CGSize(width: width, height: height)
+        // The appearance the key is for (the snapshot would otherwise take whatever is current).
+        options.appearance = NSAppearance(named: BubbleColors.darkMode ? .darkAqua : .aqua)
         let snapshotter = MKMapSnapshotter(options: options)
         self.snapshotter = snapshotter
         snapshotter.start(with: .main) { [weak self] snapshot, _ in
@@ -312,7 +314,7 @@ final class LocationCardView: NSView {
 
     /// The map depends on the place, the card's size and the appearance (light/dark map tiles).
     private func cacheKey(width: CGFloat, height: CGFloat) -> String {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let dark = BubbleColors.darkMode
         return String(format: "%.5f,%.5f,%.0fx%.0f,%@", location.latitude, location.longitude, width, height, dark ? "d" : "l")
     }
 

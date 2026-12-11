@@ -12,6 +12,17 @@ final class IncomingCallPanel: NSPanel {
         let tone: String
     }
 
+    /// An incoming call's buttons (CallManager; the demo's `call` scene too): calls are answered in
+    /// the browser.
+    static let messengerButtons = [
+        Button(index: 0, label: "Open Messenger", tone: "open"),
+        Button(index: 1, label: "Dismiss", tone: ""),
+    ]
+
+    static func detail(video: Bool) -> String {
+        video ? "Video call · answer in your browser" : "Audio call · answer in your browser"
+    }
+
     private let buttons: [Button]
     private let onButton: (Button) -> Void
     private var ringSound: NSSound?
@@ -82,9 +93,15 @@ final class IncomingCallPanel: NSPanel {
         labels.orientation = .vertical
         labels.alignment = .leading
         labels.spacing = 2
+        // The labels take the room the buttons leave, and give way (truncating) when it's short.
+        labels.setHuggingPriority(.init(1), for: .horizontal)
+        labels.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let buttonViews = buttons.map(makeButton)
         let row = NSStackView(views: [avatar, labels] + buttonViews)
+        // Not the default gravity areas: they keep the labels at their full width and push the
+        // last button out past the banner's edge when the detail is long.
+        row.distribution = .fill
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 10

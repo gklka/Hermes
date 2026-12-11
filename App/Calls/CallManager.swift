@@ -28,13 +28,9 @@ final class CallManager {
         callID = event.id
         let conversation = ChatStore.shared.conversation(event.threadID)
         let caller = ChatStore.shared.conversation(event.callerID)
-        let buttons = [
-            IncomingCallPanel.Button(index: 0, label: "Open Messenger", tone: "open"),
-            IncomingCallPanel.Button(index: 1, label: "Dismiss", tone: ""),
-        ]
         let banner = IncomingCallPanel(name: caller?.name ?? conversation?.name ?? "Messenger",
-            detail: event.isVideo ? "Video call · answer in your browser" : "Audio call · answer in your browser",
-            conversation: conversation, imageURL: caller?.avatarURL, buttons: buttons) { [weak self] button in
+            detail: IncomingCallPanel.detail(video: event.isVideo), conversation: conversation,
+            imageURL: caller?.avatarURL, buttons: IncomingCallPanel.messengerButtons) { [weak self] button in
                 if button.index == 0 { self?.startCall(threadID: event.threadID, video: event.isVideo) }
                 self?.endSession()
             }

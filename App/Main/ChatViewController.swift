@@ -228,8 +228,13 @@ final class ChatViewController: NSViewController {
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self, self.threadID != nil else { return }
-                self.updateComposeTheme()
-                self.reload()
+                // The views take on the new appearance only after this, so the colors the rows
+                // resolve now (layer colors, a theme's text colors, map tiles) would be the old
+                // mode's: resolve them with the app's new appearance.
+                NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    self.updateComposeTheme()
+                    self.reload()
+                }
             }
         }
         store.changes
@@ -918,7 +923,14 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        cell(for: rows[row], sizing: false)
+        // Configured in the app's appearance: the cells set layer colors (CGColors, which don't
+        // follow it), and a row can be made outside a drawing pass, where the current appearance
+        // can still be the one before a light/dark switch.
+        var view: NSView?
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+            view = cell(for: rows[row], sizing: false)
+        }
+        return view
     }
 
     /// Every row is measured up front (and cached), so the chat's height is exact and scrolling

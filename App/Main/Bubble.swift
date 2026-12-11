@@ -4,14 +4,26 @@ import AVFoundation
 enum BubbleColors {
     /// The official app's default outgoing bubble color ("Messenger blue"), in the light variant.
     static let outgoing = NSColor(srgbRed: 0, green: 0.6, blue: 1, alpha: 1)
-    static func contrastingText(on color: NSColor) -> NSColor {
-        let resolved = color.usingColorSpace(.sRGB) ?? color
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)
-        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-        return luminance > 0.55 ? NSColor.black : NSColor.white
+    /// Black or white, whichever reads better on the bubble; for a gradient, on its colors on
+    /// average (Messenger's gradients start light and end dark, and a bubble shows any part).
+    static func contrastingText(on colors: [NSColor]) -> NSColor {
+        let luminances = colors.map { color -> CGFloat in
+            let resolved = color.usingColorSpace(.sRGB) ?? color
+            var red: CGFloat = 0
+            var green: CGFloat = 0
+            var blue: CGFloat = 0
+            resolved.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }
+        guard !luminances.isEmpty else { return .white }
+        return luminances.reduce(0, +) / CGFloat(luminances.count) > 0.55 ? NSColor.black : NSColor.white
+    }
+
+    /// Whether the app is in dark mode. The app's appearance, not a view's or the current drawing
+    /// one: right after a switch, reused cells and NSAppearance.currentDrawing() can still have
+    /// the old one, and nothing in Hermes sets its own appearance.
+    static var darkMode: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
     static let incoming = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -38,7 +50,6 @@ enum BubbleColors {
 
     /// The variant that matches the current appearance.
     static func variant(_ light: [NSColor], dark: [NSColor]?) -> [NSColor] {
-        let darkMode = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if darkMode, let dark, !dark.isEmpty { return dark }
         return light
     }

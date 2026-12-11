@@ -476,13 +476,12 @@ final class MessageCellView: NSTableCellView {
         bubble.layer?.borderColor = NSColor.separatorColor.cgColor
 
         let font = jumbo ? NSFont.systemFont(ofSize: 44) : BubbleMetrics.font
-        let darkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let themeIncomingText = darkMode ? (layout.incomingTextColorDark ?? layout.incomingTextColor) : layout.incomingTextColor
+        let themeIncomingText = BubbleColors.darkMode ? (layout.incomingTextColorDark ?? layout.incomingTextColor) : layout.incomingTextColor
         let bubbleTextColor: NSColor
         if outgoing && !jumbo {
-            bubbleTextColor = BubbleColors.contrastingText(on: bubble.color)
+            bubbleTextColor = BubbleColors.contrastingText(on: bubbleColors.isEmpty ? [bubble.color] : bubbleColors)
         } else if themedIncoming {
-            bubbleTextColor = themeIncomingText ?? BubbleColors.contrastingText(on: bubble.color)
+            bubbleTextColor = themeIncomingText ?? BubbleColors.contrastingText(on: bubbleColors)
         } else {
             bubbleTextColor = .labelColor
         }

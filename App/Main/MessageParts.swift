@@ -211,7 +211,20 @@ final class ReactionsBadge: NSView {
         let countSuffix = emojis.count > 1 ? " \(emojis.count)" : ""
         label.stringValue = unique.prefix(3).joined() + countSuffix
         background.color = highlighted ? highlight : BubbleColors.incoming
-        background.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+        updateBorder()
         label.textColor = highlighted ? .white : .labelColor
+    }
+
+    /// The ring that separates the badge from the bubble, in the window's background color.
+    /// A CGColor doesn't follow the appearance, so it's set again when that changes.
+    private func updateBorder() {
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+            background.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBorder()
     }
 }
