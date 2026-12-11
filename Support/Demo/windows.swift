@@ -2,9 +2,16 @@
 // (points, top-left origin). Used by capture.py.
 //
 //     swiftc -O windows.swift -o windows && ./windows <pid>
+//     ./windows --screen
 import CoreGraphics
 import Foundation
 
+// windows --screen: the main display's bounds, as one line like the windows'.
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--screen" {
+    let bounds = CGDisplayBounds(CGMainDisplayID())
+    print("{\"x\": \(bounds.minX), \"y\": \(bounds.minY), \"width\": \(bounds.width), \"height\": \(bounds.height)}")
+    exit(0)
+}
 guard CommandLine.arguments.count == 2, let pid = Int(CommandLine.arguments[1]) else {
     FileHandle.standardError.write(Data("usage: windows <pid>\n".utf8))
     exit(1)

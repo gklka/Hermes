@@ -11,6 +11,15 @@ enum DemoMode {
     nonisolated static var isOn: Bool { folder != nil }
 }
 
+/// The main and chat windows: a plain NSWindow, except that in demo mode it keeps the size it's
+/// given on a screen too short for it (a Screen Sharing display), so the screenshots and the promo
+/// video's clips are the same wherever they're taken.
+final class DemoWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        DemoMode.isOn ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
+
 /// Answers the app's core requests from `demo.json` (the core's JSON shapes, Models.swift).
 final class DemoCore {
     static let shared = DemoCore()
@@ -138,10 +147,18 @@ final class DemoDirector {
     private var openMenu: NSMenu?
     /// The sign-in window `signin` opened.
     private var login: LoginWindowController?
+    /// The PIN prompt's field `pin` opened (for `pintype`).
+    private var pinField: PINCodeView?
+    /// The message `tapback` opened the picker on (for `pick`).
+    private var tapbackMessage: ChatMessage?
 
     func start() {
         guard DemoMode.isOn else { return }
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+        // The Dock out of the way while the app is in front: sheets and popovers are pictured
+        // from the screen, where it could be in front of them on a short display.
+        NSApp.presentationOptions = [.autoHideDock]
+        // Often, so the promo video's recordings (Support/Promo) start when they're asked to.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
         // Also while a menu is open.
@@ -181,8 +198,13 @@ final class DemoDirector {
             // Content size, centered on the screen.
             guard parts.count == 2, let width = Double(parts[0]), let height = Double(parts[1]),
                   let window = NSApp.keyWindow ?? main?.window else { return }
-            window.setContentSize(NSSize(width: width, height: height))
-            window.center()
+            // On a screen too short for it (a Screen Sharing display), it runs off the bottom
+            // instead of shrinking: the pictures are of the whole window either way.
+            let size = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: height)).size
+            guard let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+            let x = visible.midX - size.width / 2
+            let y = size.height <= visible.height ? visible.midY - size.height / 2 : visible.maxY - size.height
+            window.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         case "sidebar":
             if let width = Double(argument) { main?.split.splitView.setPosition(width, ofDividerAt: 0) }
         case "select":
@@ -206,7 +228,27 @@ final class DemoDirector {
             guard let chat, let message = DemoCore.shared.message(argument), let row = chat.rowIndex(ofMessage: argument) else { return }
             chat.tableView.scrollRowToVisible(row)
             guard let cell = chat.tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageCellView else { return }
+            tapbackMessage = message
             chat.messageCellDidDoubleClick(cell, message: message, bubble: cell.bubbleView)
+        case "pick":
+            // pick <emoji>: chooses it in the picker `tapback` opened; the reaction lands as the
+            // core would report it.
+            guard var message = tapbackMessage else { return }
+            tapbackMessage = nil
+            for window in NSApp.windows where window.isVisible {
+                if let button = Self.button(titled: argument, in: window.contentView) { button.performClick(nil) }
+            }
+            message.reactions.append(Reaction(senderID: ChatStore.shared.account?.id ?? "", emoji: argument))
+            DemoCore.shared.emit("message", message)
+        case "receive":
+            // receive <thread> <sender> <text>: a new message arrives.
+            let rest = argument.split(separator: " ", maxSplits: 2).map(String.init)
+            guard rest.count == 3 else { return }
+            let message = ChatMessage(id: "demo-\(Date().timeIntervalSince1970)", threadID: rest[0], senderID: rest[1],
+                                      isFromMe: false, isSystem: false, text: rest[2],
+                                      timestamp: Int64(Date().timeIntervalSince1970 * 1000), attachments: [],
+                                      replyTo: nil, reactions: [], status: .sent, isUnsent: false, isEdited: false)
+            DemoCore.shared.emit("message", message)
         case "edits":
             if let message = DemoCore.shared.message(argument) { chat?.messageCellDidToggleEdits(message) }
         case "window":
@@ -262,24 +304,21 @@ final class DemoDirector {
             // pin <digits>: the PIN prompt over the main window, with some digits typed.
             guard let window = main?.window else { return }
             let (alert, field) = EncryptedHistoryImporter.pinAlert(reason: nil)
-            alert.beginSheetModal(for: window) { _ in }
-            for digit in argument {
-                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                             windowNumber: alert.window.windowNumber, context: nil,
-                                             characters: String(digit), charactersIgnoringModifiers: String(digit),
-                                             isARepeat: false, keyCode: 0)
-                if let event { field.keyDown(with: event) }
-            }
+            alert.beginSheetModal(for: window) { [weak self] _ in self?.pinField = nil }
+            pinField = field
+            Self.type(argument, into: field)
+        case "pintype":
+            // pintype <digits>: typed into the open PIN prompt (the sixth digit restores).
+            if let pinField { Self.type(argument, into: pinField) }
+        case "signinstep":
+            login?.show(step: Int(argument) ?? 1)
         case "call":
             // call <thread>: an incoming call from that chat.
             guard let conversation = ChatStore.shared.conversation(argument) else { return }
-            let buttons = [
-                IncomingCallPanel.Button(index: 0, label: "Decline", tone: "decline"),
-                IncomingCallPanel.Button(index: 1, label: "Accept", tone: "accept"),
-            ]
-            let panel = IncomingCallPanel(name: conversation.name, detail: "Incoming video call",
+            // The same banner as a real call's.
+            let panel = IncomingCallPanel(name: conversation.name, detail: IncomingCallPanel.detail(video: true),
                                           conversation: conversation, imageURL: conversation.avatarURL,
-                                          buttons: buttons) { _ in }
+                                          buttons: IncomingCallPanel.messengerButtons) { _ in }
             panel.present()
             if let main = main?.window {
                 // Next to the main window, so they're in one picture.
@@ -292,6 +331,25 @@ final class DemoDirector {
         default:
             NSLog("Demo: unknown command \(command)")
         }
+    }
+
+    private static func type(_ digits: String, into field: PINCodeView) {
+        for digit in digits {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                         windowNumber: field.window?.windowNumber ?? 0, context: nil,
+                                         characters: String(digit), charactersIgnoringModifiers: String(digit),
+                                         isARepeat: false, keyCode: 0)
+            if let event { field.keyDown(with: event) }
+        }
+    }
+
+    private static func button(titled title: String, in view: NSView?) -> NSButton? {
+        guard let view else { return nil }
+        if let button = view as? NSButton, button.title == title { return button }
+        for subview in view.subviews {
+            if let button = button(titled: title, in: subview) { return button }
+        }
+        return nil
     }
 }
 

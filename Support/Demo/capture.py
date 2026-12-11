@@ -24,7 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(ROOT, "docs", "images")
 
 EMMA, GROUP, NOAH, MIA = "201", "301", "202", "203"
-MAIN = ["closewindows", "filter all", "size 1120 780", "sidebar 300"]
+# The main window at the size Hermes is used at (the promo video's clips use it too).
+MAIN = ["closewindows", "filter all", "size 821 672", "sidebar 280"]
 
 # name: commands (see DemoDirector.run).
 SCENES = {
@@ -35,7 +36,7 @@ SCENES = {
     "calls": ["appearance dark", *MAIN, f"select {NOAH}", "wait 1500", f"call {NOAH}"],
     "cards": ["appearance light", *MAIN, f"select {MIA}", "wait 1500"],
     "requests": ["appearance light", *MAIN, "filter requests", "wait 1000", "select 212"],
-    "window": ["appearance light", *MAIN, f"select {EMMA}", f"window {GROUP}", "wait 300", "size 540 720"],
+    "window": ["appearance light", *MAIN, f"select {EMMA}", f"window {GROUP}", "wait 300", "size 440 600"],
     "members": ["appearance dark", *MAIN, f"select {GROUP}", "wait 1000", "members"],
     "edits": ["appearance light", *MAIN, f"select {EMMA}", "wait 1000", "edits m8"],
     # Without How does this work?: its popover is glass, which would show what's behind the app.
@@ -137,17 +138,25 @@ def main():
                 continue
             shots = []
             scale = 1
+            screen = json.loads(run([tool, "--screen"]))
             for i, window in enumerate(windows(tool, pid)):
                 if os.environ.get("DEBUG"):
                     print(window)
                 file = os.path.join(work, f"{name}-{i}.png")
-                subprocess.run(["screencapture", "-x", "-o", f"-l{window['id']}", file], check=True)
+                if subprocess.run(["screencapture", "-x", "-o", f"-l{window['id']}", file]).returncode != 0:
+                    # It closed after it was listed (the previous scene's panel going away).
+                    continue
                 image = Image.open(file).convert("RGBA")
                 # Menus are glass over what's behind them, which their own picture leaves out.
                 if image.width / window["width"] not in (1, 2, 3) or window["layer"] == 101:
                     # A popover or sheet comes out as its parent window: take what's on screen
-                    # there instead (it's over that window, which is what's around it).
-                    region = f"-R{window['x']},{window['y']},{window['width']},{window['height']}"
+                    # there instead (it's over that window, which is what's around it). Only the
+                    # part on the display: a window can run off a short one (DemoWindow).
+                    left, top = max(window["x"], screen["x"]), max(window["y"], screen["y"])
+                    right = min(window["x"] + window["width"], screen["x"] + screen["width"])
+                    bottom = min(window["y"] + window["height"], screen["y"] + screen["height"])
+                    window = {**window, "x": left, "y": top, "width": right - left, "height": bottom - top}
+                    region = f"-R{left},{top},{right - left},{bottom - top}"
                     subprocess.run(["screencapture", "-x", region, file], check=True)
                     image = Image.open(file).convert("RGBA")
                     window["region"] = True

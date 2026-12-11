@@ -31,7 +31,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         item.minimumThickness = 380
         split.addSplitViewItem(item)
 
-        let window = NSWindow(
+        let window = DemoWindow(
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,

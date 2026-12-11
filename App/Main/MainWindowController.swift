@@ -9,7 +9,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
     init() {
         let split = MainSplitViewController()
         self.split = split
-        let window = NSWindow(
+        let window = DemoWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
