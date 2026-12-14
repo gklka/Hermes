@@ -894,8 +894,7 @@ final class ComposeView: NSView, NSTextViewDelegate {
 
     // MARK: - Link preview
 
-    /// A pasted web link goes into the field as its preview card (Facebook links, which can't
-    /// be previewed, stay text). Returns false for anything else.
+    /// A pasted web link goes into the field as its preview card. Returns false for anything else.
     private func insertLinkPreview(_ string: String) -> Bool {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard LinkPreviews.isOnlyLink(trimmed),

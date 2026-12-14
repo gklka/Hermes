@@ -4,7 +4,7 @@ import LinkPresentation
 
 /// Link previews: a picture, title and site name, shown by `LinkCardView`. Web pages' details are
 /// fetched once with Apple's LinkPresentation (as in Messages) and cached in memory and on disk;
-/// Facebook links use Messenger's own card. Everything already loaded is available synchronously,
+/// Facebook links use Messenger's own card when the message has one. Everything already loaded is available synchronously,
 /// so a cell scrolled back into view shows its preview right away.
 final class LinkPreviews {
     static let shared = LinkPreviews()
@@ -113,6 +113,12 @@ final class LinkPreviews {
                 image = await loadImage(imageProvider)
             }
             let site = site(metadata.url ?? url)
+            // A Facebook or Instagram page that needs a login comes back as just "Facebook" or
+            // "Log into Facebook", with no picture: a plain link then. Public posts are previewed.
+            if isFacebook(url), image == nil {
+                CoreBridge.shared.log("Link preview for \(url.host() ?? "?") needs a login")
+                return nil
+            }
             return Preview(url: url, title: metadata.title ?? site ?? url.absoluteString, site: site, image: image, imageSize: image == nil ? nil : Self.webImageSize)
         } catch {
             CoreBridge.shared.log("Link preview for \(url.host() ?? "?") failed: \(error.localizedDescription)")
@@ -167,8 +173,8 @@ final class LinkPreviews {
 
     // MARK: - Finding the link in a message
 
-    /// Messenger's card for a link: Facebook's own pages need a login, so fetched previews of
-    /// them come out empty; the card has their title and picture. Cards don't carry the link
+    /// Messenger's card for a link: many of Facebook's own pages need a login, so fetched
+    /// previews of them come out empty; the card has their title and picture. Cards don't carry the link
     /// itself (it's in the message text), and some (shared events, posts) have none at all.
     struct Card {
         let url: URL?
@@ -190,14 +196,15 @@ final class LinkPreviews {
 
     /// What a message's link preview shows: the first web link in its text (or the card's
     /// link), or for Facebook and Instagram links (and cards without a link), Messenger's card.
-    /// A Facebook link without a card gets no preview.
+    /// A Facebook link without a card (sent as text, as Hermes and end-to-end encrypted chats
+    /// do) is fetched like any other: public posts and pages have a preview.
     static func source(text: String, attachments: [Attachment]) -> Source? {
         let range = NSRange(text.startIndex..., in: text)
         let textURL = detector?.firstMatch(in: text, range: range)?.url.flatMap { isWeb($0) ? $0 : nil }
         if let textURL, !isFacebook(textURL) {
             return .web(textURL)
         }
-        guard let attachment = attachments.first(where: { $0.kind == .link }) else { return nil }
+        guard let attachment = attachments.first(where: { $0.kind == .link }) else { return textURL.map { .web($0) } }
         let cardURL = attachment.url.flatMap(URL.init(string:)).map { unwrapRedirect($0) }.flatMap { isWeb($0) ? $0 : nil } ?? textURL
         // A shared place links to Maps and carries its own map picture: show that (and open Maps on
         // click), rather than letting LinkPresentation fetch a preview for the Maps URL.
@@ -206,7 +213,7 @@ final class LinkPreviews {
         }
         let title = attachment.title.flatMap { $0.isEmpty ? nil : $0 }
         let imageURL = attachment.previewURL.flatMap(URL.init(string:))
-        guard title != nil || imageURL != nil else { return nil }
+        guard title != nil || imageURL != nil else { return cardURL.flatMap { isMaps($0) ? nil : .web($0) } }
         var imageSize: CGSize?
         if let width = attachment.width, let height = attachment.height, width > 0, height > 0 {
             imageSize = CGSize(width: width, height: height)
