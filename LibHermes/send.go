@@ -83,11 +83,15 @@ func (c *Core) replyPreview(replyTo string) *apiReply {
 	return reply
 }
 
-// sendText sends a text message and attaches supported mention metadata.
-func (c *Core) sendText(ctx context.Context, threadID, text, replyTo string, mentions []apiMention) error {
+// sendFunc sends a message prepared (and shown as pending) by prepareText or prepareMedia.
+type sendFunc func(ctx context.Context) error
+
+// prepareText shows a text message as pending and returns what sends it, with supported
+// mention metadata.
+func (c *Core) prepareText(threadID, text, replyTo string, mentions []apiMention) (sendFunc, error) {
 	t, err := c.thread(threadID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	out := newOutgoing()
 	reply := c.replyPreview(replyTo)
@@ -101,7 +105,8 @@ func (c *Core) sendText(ctx context.Context, threadID, text, replyTo string, men
 			},
 		}
 		row := &messageRow{Text: text, ReplyTo: reply, Mentions: mentions}
-		return c.sendE2EE(ctx, t, out, content, c.quotedMetadata(replyTo), row)
+		meta := c.quotedMetadata(replyTo)
+		return func(ctx context.Context) error { return c.sendE2EE(ctx, t, out, content, meta, row) }, nil
 	}
 
 	task := c.newSendTask(t, out, table.TEXT)
@@ -112,7 +117,7 @@ func (c *Core) sendText(ctx context.Context, threadID, text, replyTo string, men
 		replySender, _ := strconv.ParseInt(reply.SenderID, 10, 64)
 		task.ReplyMetaData = &socket.ReplyMetaData{ReplyMessageId: replyTo, ReplySourceType: 1, ReplyType: 0, ReplySender: replySender}
 	}
-	return c.sendFBTask(ctx, t.ID, out, task)
+	return func(ctx context.Context) error { return c.sendFBTask(ctx, t.ID, out, task) }, nil
 }
 
 // facebookSendMentions prepares LightSpeed tags and the same metadata for the local echo.
@@ -175,15 +180,11 @@ func (c *Core) newSendTask(t *threadRow, out outgoing, sendType table.SendType) 
 // sendFBTask sends the message, and marks the chat read as the web app does. The server
 // confirms it in the response or a later sync (resolvePending).
 func (c *Core) sendFBTask(ctx context.Context, threadID string, out outgoing, task *socket.SendMessageTask) error {
-	cli, err := c.requireClient()
+	cli, err := c.clientForSending(ctx)
 	if err != nil {
 		return c.failPending(threadID, out.pendingID, err)
 	}
 	c.addPending(out.otidStr, threadID, out.pendingID)
-	if err := cli.WaitUntilCanSendMessages(ctx, 30*time.Second); err != nil {
-		c.resolvePending(out.otidStr, "", err.Error())
-		return err
-	}
 	readTask := &socket.ThreadMarkReadTask{ThreadId: task.ThreadId, LastReadWatermarkTs: time.Now().UnixMilli(), SyncGroup: syncGroupMain}
 	resp, err := cli.ExecuteTasks(ctx, task, readTask)
 	if err != nil {
@@ -230,7 +231,7 @@ func (c *Core) sendE2EE(
 	meta *waMsgApplication.MessageApplication_Metadata,
 	row *messageRow,
 ) error {
-	e2ee, err := c.requireE2EE()
+	e2ee, err := c.e2eeForSending(ctx)
 	if err != nil {
 		return c.failPending(t.ID, out.pendingID, err)
 	}
@@ -314,20 +315,21 @@ func kindForMime(mimeType string) string {
 	}
 }
 
-// sendMedia sends files as one message (several photos and videos are one album).
-func (c *Core) sendMedia(ctx context.Context, threadID string, paths []string) error {
+// prepareMedia shows files as one pending message (several photos and videos are one album)
+// and returns what sends them.
+func (c *Core) prepareMedia(threadID string, paths []string) (sendFunc, error) {
 	if len(paths) == 0 {
-		return errors.New("no files to send")
+		return nil, errors.New("no files to send")
 	}
 	t, err := c.thread(threadID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	files := make([]*mediaFile, 0, len(paths))
 	for _, path := range paths {
 		f, err := readMediaFile(path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		files = append(files, f)
 	}
@@ -337,15 +339,17 @@ func (c *Core) sendMedia(ctx context.Context, threadID string, paths []string) e
 		attachments[i] = f.attachment(out.pendingID + "-" + strconv.Itoa(i))
 	}
 	c.emitEcho(threadID, out, "", nil, nil, attachments)
-	if t.Type.IsWhatsApp() {
-		return c.sendE2EEMedia(ctx, t, out, files)
-	}
-	return c.sendFBMedia(ctx, t, out, files)
+	return func(ctx context.Context) error {
+		if t.Type.IsWhatsApp() {
+			return c.sendE2EEMedia(ctx, t, out, files)
+		}
+		return c.sendFBMedia(ctx, t, out, files)
+	}, nil
 }
 
 // sendFBMedia uploads the files and sends them in one message.
 func (c *Core) sendFBMedia(ctx context.Context, t *threadRow, out outgoing, files []*mediaFile) error {
-	cli, err := c.requireClient()
+	cli, err := c.clientForSending(ctx)
 	if err != nil {
 		return c.failPending(t.ID, out.pendingID, err)
 	}
@@ -370,7 +374,7 @@ func (c *Core) sendFBMedia(ctx context.Context, t *threadRow, out outgoing, file
 // sendE2EEMedia sends the files over the encrypted connection. Each file is its own message
 // there; several are marked as one group (an album), and stored here as one message.
 func (c *Core) sendE2EEMedia(ctx context.Context, t *threadRow, out outgoing, files []*mediaFile) error {
-	e2ee, err := c.requireE2EE()
+	e2ee, err := c.e2eeForSending(ctx)
 	if err != nil {
 		return c.failPending(t.ID, out.pendingID, err)
 	}

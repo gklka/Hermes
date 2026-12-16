@@ -57,8 +57,11 @@ type Core struct {
 	pendingLock sync.Mutex
 	pending     map[string]pendingSend // otid → local echo
 
-	// Requests that send or change messages run one at a time, in the order they came.
-	sendQueue chan func()
+	// Requests that send or change messages run one at a time, in the order they came. A
+	// message is shown as pending first (prepareQueue), also in order, so one waiting for the
+	// connection doesn't hold back showing the next.
+	prepareQueue chan func()
+	sendQueue    chan func()
 
 	// Link pictures and video thumbnails already asked for this launch ("<message>/<attachment>"),
 	// by loadMissingPictures.
@@ -81,22 +84,25 @@ func NewCore(dataDir string, output ...func([]byte)) *Core {
 		log = zerolog.Nop()
 	}
 	c := &Core{
-		dataDir:   dataDir,
-		log:       log,
-		pending:   make(map[string]pendingSend),
-		sendQueue: make(chan func(), 128),
-		retryNow:  make(chan struct{}, 1),
+		dataDir:      dataDir,
+		log:          log,
+		pending:      make(map[string]pendingSend),
+		sendQueue:    make(chan func(), 128),
+		prepareQueue: make(chan func(), 128),
+		retryNow:     make(chan struct{}, 1),
 	}
 	c.appActive.Store(true)
 	if len(output) > 0 {
 		c.output = output[0]
 	}
 	_ = os.MkdirAll(c.mediaDir(), 0o700)
-	go func() {
-		for fn := range c.sendQueue {
-			fn()
-		}
-	}()
+	for _, queue := range []chan func(){c.prepareQueue, c.sendQueue} {
+		go func() {
+			for fn := range queue {
+				fn()
+			}
+		}()
+	}
 	return c
 }
 
@@ -223,6 +229,53 @@ func waitForConnection[T any](ctx context.Context, c *Core, connection func() (T
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// sendTimeout is how long after it's sent a message (or a reaction, edit, poll…) waits for
+// its connection before it fails: sent right after launch, waking or a network change, it
+// goes out as soon as the connection is up. Sends are queued (sendQueue), so they go out in
+// order; the time counts from each one's sending, not from its turn (sendDeadline).
+const sendTimeout = 10 * time.Second
+
+var errSendTimeout = errors.New("not connected: couldn't connect to Messenger in 10 seconds")
+
+// clientForSending is the Facebook connection once it can send, waiting up to sendTimeout.
+func (c *Core) clientForSending(ctx context.Context) (*messagix.Client, error) {
+	ctx, cancel := context.WithDeadline(ctx, sendDeadline(ctx))
+	defer cancel()
+	cli, err := waitForConnection(ctx, c, c.requireClient)
+	if err != nil {
+		return nil, sendWaitError(ctx, err)
+	}
+	if err := cli.WaitUntilCanSendMessages(ctx, sendTimeout); err != nil {
+		return nil, sendWaitError(ctx, err)
+	}
+	return cli, nil
+}
+
+// e2eeForSending is the encrypted connection once it's signed in, waiting up to sendTimeout.
+func (c *Core) e2eeForSending(ctx context.Context) (*whatsmeow.Client, error) {
+	ctx, cancel := context.WithDeadline(ctx, sendDeadline(ctx))
+	defer cancel()
+	e2ee, err := waitForConnection(ctx, c, func() (*whatsmeow.Client, error) {
+		e2ee, err := c.requireE2EE()
+		if err == nil && !e2ee.IsLoggedIn() {
+			return nil, errNotConnected
+		}
+		return e2ee, err
+	})
+	if err != nil {
+		return nil, sendWaitError(ctx, err)
+	}
+	return e2ee, nil
+}
+
+// sendWaitError is errSendTimeout when the wait ran out, else the error.
+func sendWaitError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return errSendTimeout
+	}
+	return err
 }
 
 // MARK: - Cookies

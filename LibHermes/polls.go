@@ -394,7 +394,7 @@ func (c *Core) createPoll(ctx context.Context, threadID, question string, option
 	if question == "" || len(cleaned) < pollMinOptions {
 		return errors.New("a poll needs a question and two different options")
 	}
-	cli, err := c.requireClient()
+	cli, err := c.clientForSending(ctx)
 	if err != nil {
 		return err
 	}
@@ -449,7 +449,7 @@ func (c *Core) votePoll(ctx context.Context, threadID, pollID string, selected [
 	if err != nil {
 		return err
 	}
-	cli, err := c.requireClient()
+	cli, err := c.clientForSending(ctx)
 	if err != nil {
 		return err
 	}

@@ -20,32 +20,105 @@ type rpcRequest struct {
 }
 
 // HandleRequest routes one request. Anything that sends to a chat runs on a single
-// sequential queue so messages go out in the order they were typed.
+// sequential queue so messages go out in the order they were typed. A message waits there for
+// the connection (at launch, after waking) up to sendTimeout after it was sent.
 func (c *Core) HandleRequest(data []byte) {
 	var req rpcRequest
 	if err := json.Unmarshal(data, &req); err != nil {
 		c.log.Err(err).Msg("Invalid request")
 		return
 	}
-	run := func() {
-		defer func() {
-			if r := recover(); r != nil {
-				c.log.Error().Any("panic", r).Str("method", req.Method).Msg("Request panicked")
-				c.emitResponse(req.ID, nil, fmt.Errorf("internal error: %v", r))
-			}
-		}()
-		result, err := c.dispatch(req)
-		if err != nil {
-			c.log.Warn().Err(err).Str("method", req.Method).Msg("Request failed")
-		}
-		c.emitResponse(req.ID, result, err)
+	received := time.Now()
+	answer := func() {
+		result, err := c.dispatch(req, received)
+		c.respond(req, result, err)
 	}
 	switch req.Method {
-	case "messages.send", "messages.sendMedia", "messages.react", "messages.unsend", "messages.edit", "messages.setPinned", "polls.create", "polls.vote":
-		c.sendQueue <- run
+	case "messages.send", "messages.sendMedia":
+		// Shown as pending at once, in the order sent (prepareQueue), then sent in that order
+		// (sendQueue), which may wait for the connection.
+		c.prepareQueue <- func() {
+			var send sendFunc
+			c.guard(req, func() {
+				var err error
+				if send, err = c.prepareSend(req); err != nil {
+					c.respond(req, nil, err)
+				}
+			})
+			if send == nil {
+				return
+			}
+			c.sendQueue <- func() {
+				c.guard(req, func() {
+					ctx, cancel := requestContext(received)
+					defer cancel()
+					c.respond(req, nil, send(ctx))
+				})
+			}
+		}
+	case "messages.react", "messages.unsend", "messages.edit", "messages.setPinned", "polls.create", "polls.vote":
+		c.sendQueue <- func() { c.guard(req, answer) }
 	default:
-		go run()
+		go c.guard(req, answer)
 	}
+}
+
+// guard runs (part of) a request, answering it with an error if it panics.
+func (c *Core) guard(req rpcRequest, run func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.log.Error().Any("panic", r).Str("method", req.Method).Msg("Request panicked")
+			c.emitResponse(req.ID, nil, fmt.Errorf("internal error: %v", r))
+		}
+	}()
+	run()
+}
+
+func (c *Core) respond(req rpcRequest, result any, err error) {
+	if err != nil {
+		c.log.Warn().Err(err).Str("method", req.Method).Msg("Request failed")
+	}
+	c.emitResponse(req.ID, result, err)
+}
+
+// requestContext is a request's context: it ends after 2 minutes, and knows when the request
+// came (a send's wait for the connection counts from then, sendDeadline).
+func requestContext(received time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	return context.WithValue(ctx, receivedKey{}, received), cancel
+}
+
+type receivedKey struct{}
+
+// sendDeadline is when a send stops waiting for the connection: sendTimeout after it came.
+func sendDeadline(ctx context.Context) time.Time {
+	received, ok := ctx.Value(receivedKey{}).(time.Time)
+	if !ok {
+		received = time.Now()
+	}
+	return received.Add(sendTimeout)
+}
+
+// prepareSend shows a message being sent (messages.send, messages.sendMedia) as pending, and
+// returns what sends it.
+func (c *Core) prepareSend(req rpcRequest) (sendFunc, error) {
+	if c.store == nil {
+		return nil, errors.New("core failed to start")
+	}
+	var p requestParams
+	if len(req.Params) > 0 {
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, fmt.Errorf("invalid params: %w", err)
+		}
+	}
+	if req.Method == "messages.send" {
+		return c.prepareText(p.ThreadID, p.Text, p.ReplyTo, p.Mentions)
+	}
+	paths := p.Paths
+	if len(paths) == 0 && p.Path != "" {
+		paths = []string{p.Path}
+	}
+	return c.prepareMedia(p.ThreadID, paths)
 }
 
 // requestParams are every request's parameters; each request uses the ones it needs.
@@ -77,7 +150,7 @@ type requestParams struct {
 	PIN          string             `json:"pin"`
 }
 
-func (c *Core) dispatch(req rpcRequest) (any, error) {
+func (c *Core) dispatch(req rpcRequest, received time.Time) (any, error) {
 	if c.store == nil {
 		return nil, errors.New("core failed to start")
 	}
@@ -87,7 +160,7 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := requestContext(received)
 	defer cancel()
 
 	switch req.Method {
@@ -197,14 +270,6 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 		return c.pinnedMessagesList(p.ThreadID), nil
 	case "messages.fetchOlder":
 		return c.fetchOlder(p.ThreadID), nil
-	case "messages.send":
-		return nil, c.sendText(ctx, p.ThreadID, p.Text, p.ReplyTo, p.Mentions)
-	case "messages.sendMedia":
-		paths := p.Paths
-		if len(paths) == 0 && p.Path != "" {
-			paths = []string{p.Path}
-		}
-		return nil, c.sendMedia(ctx, p.ThreadID, paths)
 	case "messages.react":
 		return nil, c.react(ctx, p.ThreadID, p.MessageID, p.Emoji)
 	case "messages.unsend":

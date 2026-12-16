@@ -58,7 +58,7 @@ func (target changeTarget) waKey(selfID string) *waCommon.MessageKey {
 
 // sendE2EEChange sends a change to an existing message over the encrypted connection.
 func (c *Core) sendE2EEChange(ctx context.Context, target changeTarget, msg *waConsumerApplication.ConsumerApplication) error {
-	e2ee, err := c.requireE2EE()
+	e2ee, err := c.e2eeForSending(ctx)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (c *Core) react(ctx context.Context, threadID, messageID, emoji string) err
 		return nil
 	}
 
-	cli, err := c.requireClient()
+	cli, err := c.clientForSending(ctx)
 	if err != nil {
 		return err
 	}
@@ -134,7 +134,7 @@ func (c *Core) unsend(ctx context.Context, threadID, messageID string) error {
 			return err
 		}
 	} else {
-		cli, err := c.requireClient()
+		cli, err := c.clientForSending(ctx)
 		if err != nil {
 			return err
 		}
@@ -170,7 +170,7 @@ func (c *Core) editMessage(ctx context.Context, threadID, messageID, text string
 			return err
 		}
 	} else {
-		cli, err := c.requireClient()
+		cli, err := c.clientForSending(ctx)
 		if err != nil {
 			return err
 		}
@@ -232,7 +232,7 @@ func (c *Core) setPinned(ctx context.Context, threadID, messageID string, pinned
 			Msg("Pin stored locally; outbound sync pending a verified task label")
 		return nil
 	}
-	cli, err := c.requireClient()
+	cli, err := c.clientForSending(ctx)
 	if err != nil {
 		return err
 	}
