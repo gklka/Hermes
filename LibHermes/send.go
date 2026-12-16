@@ -397,6 +397,12 @@ func (c *Core) sendE2EEMedia(ctx context.Context, t *threadRow, out outgoing, fi
 	groupID := out.otidStr
 	row := &messageRow{}
 	var first whatsmeow.SendResponse
+	var sentIDs []string
+	// Stored as one message; the parts coming back from the history backup join it (albums.go).
+	stored := func() {
+		c.storeSentE2EE(t, out, row, first)
+		c.rememberSentAlbum(t.ID, groupID, first.ID, sentIDs)
+	}
 	for i, part := range parts {
 		meta := &waMsgApplication.MessageApplication_Metadata{
 			GroupID:    proto.String(groupID),
@@ -413,15 +419,17 @@ func (c *Core) sendE2EEMedia(ctx context.Context, t *threadRow, out outgoing, fi
 				return c.failPending(t.ID, out.pendingID, err)
 			}
 			// Keep what went out.
-			c.storeSentE2EE(t, out, row, first)
+			stored()
 			return err
 		}
 		if i == 0 {
 			first = resp
 		}
+		sentIDs = append(sentIDs, id)
+		part.stored.GroupIndex = i
 		row.Attachments = append(row.Attachments, part.stored)
 	}
-	c.storeSentE2EE(t, out, row, first)
+	stored()
 	return nil
 }
 

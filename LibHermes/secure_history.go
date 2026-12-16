@@ -346,7 +346,8 @@ func (c *Core) importHistoryMessage(message *securehistory.DecryptedMessage, thr
 		}
 		c.storeFBMessageEvent(parent, true, paths)
 		// Reactions, edits and unsends in the backup change other messages: no row of their own.
-		if storesMessageRow(parent) && c.store.GetMessage(parent.Info.ID) == nil {
+		// (A picture of an album joins the album's message: no row of its own either.)
+		if storesMessageRow(parent) && c.store.GetMessage(parent.Info.ID) == nil && c.store.Get(albumPartKey+parent.Info.ID) == "" {
 			return errors.New("history message could not be stored")
 		}
 	}

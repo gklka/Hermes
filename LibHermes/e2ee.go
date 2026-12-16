@@ -202,23 +202,37 @@ func (c *Core) storeFBMessageEvent(evt *events.FBMessage, historical bool, archi
 			}
 		}
 	}
-	c.prepareVideoThumbnails(row)
 	newest := true
 	if t := c.store.GetThread(threadID); t != nil {
 		newest = ts >= t.LastActivity
 	}
-	c.store.putMessage(row, historical)
+	// A photo or video of several sent together joins the others' message (albums.go).
+	storedID, inAlbum := row.ID, false
+	// (Or already joined it: seen live, or grouped by groupSplitAlbums, and now from the backup.)
+	if meta := evt.FBApplication.GetMetadata(); (meta.GetGroupID() != "" && meta.GetGroupSize() > 1 &&
+		len(row.Attachments) > 0 && row.Text == "" && !row.IsSystem) || c.store.Get(albumPartKey+row.ID) != "" {
+		var albumID string
+		if albumID, inAlbum = c.joinAlbum(row, meta.GetGroupID(), int(meta.GetGroupIndex()), cs); inAlbum {
+			c.log.Debug().Str("message_id", row.ID).Str("album", albumID).
+				Str("part", albumIndexes(meta.GetGroupIndex(), meta.GetGroupSize())).Msg("Album part joined")
+			storedID = albumID
+		}
+	}
+	if !inAlbum {
+		c.prepareVideoThumbnails(row)
+		c.store.putMessage(row, historical)
+	}
 	if !historical {
 		c.store.BumpThread(threadID, ts, snippetFor(row.Text, len(row.Attachments) > 0), senderID)
 	}
-	cs.message(row.ID)
+	cs.message(storedID)
 	if !historical {
 		cs.thread(threadID)
 	}
 	c.flush(cs)
 	for _, attachment := range row.Attachments {
 		if !historical && attachment.Kind == kindVideo && attachment.ThumbnailWA != nil && attachment.PreviewURL == "" {
-			go c.loadVideoThumbnail(row.ID, attachment.ID)
+			go c.loadVideoThumbnail(storedID, attachment.ID)
 		}
 	}
 	if linkPicture != "" && !historical {

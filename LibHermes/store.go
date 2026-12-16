@@ -112,6 +112,7 @@ func OpenStore(path string) (*Store, error) {
 	_, _ = db.Exec(`ALTER TABLE reactions ADD COLUMN timestamp INTEGER NOT NULL DEFAULT 0`)
 	s := &Store{db: db}
 	s.convertCallLogLinks()
+	s.groupSplitAlbums()
 	return s, nil
 }
 
@@ -726,7 +727,9 @@ type storedAttachment struct {
 	apiAttachment
 	WA          *waMediaInfo `json:"wa,omitempty"`
 	ThumbnailWA *waMediaInfo `json:"thumbnailWA,omitempty"`
-	thumbnail   []byte
+	// The attachment's place in an album that arrived as a message per picture (albums.go).
+	GroupIndex int `json:"groupIndex,omitempty"`
+	thumbnail  []byte
 }
 
 type messageRow struct {
