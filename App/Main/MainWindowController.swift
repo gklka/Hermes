@@ -6,6 +6,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
     var chatViewController: ChatViewController { split.chatViewController }
     private var cancellables: Set<AnyCancellable> = []
 
+    private static let frameName = "MainWindow"
+
     init() {
         let split = MainSplitViewController()
         self.split = split
@@ -24,9 +26,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
         window.contentViewController = split
         window.setContentSize(NSSize(width: 1040, height: 720))
         window.center()
-        window.setFrameAutosaveName("MainWindow")
 
         super.init(window: window)
+        // The frame is saved and restored under the controller's name, set once the controller
+        // has the window: on older macOS, taking the window over cleared a name the window got
+        // before, so its size wasn't saved and it opened at the default size every time.
+        window.setFrameUsingName(Self.frameName)
+        windowFrameAutosaveName = Self.frameName
+        // It opens where it was, not offset from other windows.
+        shouldCascadeWindows = false
 
         let toolbar = NSToolbar(identifier: "MainToolbar")
         toolbar.displayMode = .iconOnly
