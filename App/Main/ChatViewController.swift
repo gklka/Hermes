@@ -41,6 +41,9 @@ final class ChatViewController: NSViewController {
     var rows: [Row] = []
     private var cancellables: Set<AnyCancellable> = []
     private var lastConversation: Conversation?
+    /// A reload asked for by a change, done once for a burst of them (setNeedsReload).
+    private var reloadScheduled = false
+    private var lastReload = Date.distantPast
     /// Checks for the user coming back while the chat on screen waits to be read.
     private var idleTimer: Timer?
     private var themeRefreshTimer: Timer?
@@ -248,7 +251,7 @@ final class ChatViewController: NSViewController {
 
         Self.instances.add(self)
         EncryptedHistoryImporter.shared.onStateChange = { threadID in
-            for chat in Self.instances.allObjects where chat.threadID == threadID { chat.reload(keepCells: true) }
+            for chat in Self.instances.allObjects where chat.threadID == threadID { chat.setNeedsReload() }
         }
 
         // No notifications for a chat that's on screen (in the main window or its own).
@@ -288,7 +291,7 @@ final class ChatViewController: NSViewController {
         guard let threadID else { return }
         switch change {
         case .messages(let id) where id == threadID:
-            reload(keepCells: true)
+            setNeedsReload()
             markReadIfVisible()
         case .typing(let id) where id == threadID:
             typingChanged()
@@ -743,6 +746,23 @@ final class ChatViewController: NSViewController {
 
     // MARK: - Reloading
 
+    /// The chat's messages changed: reloads once for all the changes coming together, on the next
+    /// run loop pass. While its history is loading (a page of messages, then the loader's
+    /// state, many times a second), at most every 0.3 seconds: each reload rebuilds every row,
+    /// which kept the app busy for seconds on slower Macs.
+    func setNeedsReload() {
+        guard !reloadScheduled else { return }
+        reloadScheduled = true
+        let loadingHistory = threadID.map { EncryptedHistoryImporter.shared.isPending($0) } ?? false
+        let delay = loadingHistory ? max(0, Self.historyReloadInterval - Date().timeIntervalSince(lastReload)) : 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.reloadScheduled else { return }
+            self.reload(keepCells: true)
+        }
+    }
+
+    private static let historyReloadInterval: TimeInterval = 0.3
+
     /// Rebuilds the rows from the store and shows them. What was on screen stays put (or, at
     /// the bottom, the chat stays at the bottom), and what changed animates: new messages zoom
     /// in, rows that moved glide, statuses fade, read pictures fly to their new message, and a
@@ -750,6 +770,8 @@ final class ChatViewController: NSViewController {
     /// `keepCells`: only the rows changed (messages, typing, read pictures), not what the cells
     /// show around them (names, theme, appearance), so rows that stayed the same keep their cells.
     func reload(scrollToBottom forceBottom: Bool = false, keepCells: Bool = false) {
+        reloadScheduled = false
+        lastReload = Date()
         let wasAtBottom = followsBottom
         let anchor = forceBottom || wasAtBottom ? nil : scrollAnchor()
 

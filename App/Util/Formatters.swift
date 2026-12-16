@@ -38,8 +38,29 @@ enum Formatters {
         return shortDate.string(from: date)
     }
 
+    /// Separators made today, by minute: a chat's rows are rebuilt on every change (while its
+    /// history loads, many times a second), and the calendar math for each of its separators
+    /// took most of that on slower Macs.
+    private static var separators: [Int: String] = [:]
+    private static var separatorsValidUntil = Date.distantPast
+
     /// Transcript separator style: "Today 9:41 AM", "Yesterday 8:00 PM", "Tue, Oct 3 at 9:41 AM".
     static func separator(_ date: Date) -> String {
+        let now = Date.now
+        if now >= separatorsValidUntil {
+            // "Today" and "Yesterday" change at midnight.
+            separators = [:]
+            let calendar = Calendar.current
+            separatorsValidUntil = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now.addingTimeInterval(3600)
+        }
+        let minute = Int((date.timeIntervalSince1970 / 60).rounded(.down))
+        if let cached = separators[minute] { return cached }
+        let text = makeSeparator(date)
+        separators[minute] = text
+        return text
+    }
+
+    private static func makeSeparator(_ date: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) { return "Today \(time.string(from: date))" }
         if calendar.isDateInYesterday(date) { return "Yesterday \(time.string(from: date))" }
