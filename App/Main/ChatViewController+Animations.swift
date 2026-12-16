@@ -50,7 +50,7 @@ extension ChatViewController {
 
     /// A row that's new in this reload zooms in once its cell is on screen.
     func animateIfArriving(_ rowView: NSTableRowView, at row: Int) {
-        guard !appearing.isEmpty, row < rows.count, let key = Self.rowKey(rows[row]),
+        guard !appearing.isEmpty, Date() <= appearingUntil, row < rows.count, let key = Self.rowKey(rows[row]),
               appearing.remove(key) != nil,
               let cell = rowView.view(atColumn: 0) as? MessageCellView else { return }
         // Once laid out, so it starts from the bubble's real geometry.

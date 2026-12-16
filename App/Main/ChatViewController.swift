@@ -76,6 +76,9 @@ final class ChatViewController: NSViewController {
     var shownThreadID: String?
     /// New rows (by `rowKey`) that zoom in when their cells appear.
     var appearing: Set<String> = []
+    /// Until when `appearing` may still zoom in: a row whose cell only appears later (scrolled
+    /// to, or made again by a later reload) is no longer arriving.
+    var appearingUntil = Date.distantPast
     /// "Sending…", "Sent" and "Not Delivered" as last shown.
     var statusesShown: Set<String> = []
     /// Which message each person's read picture is under (by person ID), as last shown.
@@ -805,11 +808,16 @@ final class ChatViewController: NSViewController {
                 newRows[index] = .typing
             }
         }
-        if !sameChat { appearing = [] }
-        let shown = Set(newRows.compactMap { Self.rowKey($0) })
+        if !sameChat || Date() > appearingUntil { appearing = [] }
+        // The message replacing the typing bubble is shown (its row is the typing bubble only
+        // until the transition below); otherwise the next reload takes it for a new arrival.
+        var shownRows = newRows
+        if let arrived = arrivedFromTyping { shownRows[arrived.index] = arrived.row }
+        let shown = Set(shownRows.compactMap { Self.rowKey($0) })
         // Earlier reloads' new rows keep their animation until their cells appear (a reload can
-        // follow before the animated scroll brings them on screen).
+        // follow before the animated scroll brings them on screen), for a moment.
         appearing = appearing.intersection(shown).union(fresh)
+        if !fresh.isEmpty { appearingUntil = Date().addingTimeInterval(1) }
         shownKeys = shown
         shownThreadID = threadID
         let reactionsBefore = sameChat ? Self.reactions(in: rows) : [:]
@@ -913,23 +921,29 @@ final class ChatViewController: NSViewController {
         }
     }
 
-    /// The reactions on each message shown, by message ID.
-    private static func reactions(in rows: [Row]) -> [String: Set<Reaction>] {
-        var reactions: [String: Set<Reaction>] = [:]
+    /// The reactions on each message shown (who and which emoji), by message ID.
+    private static func reactions(in rows: [Row]) -> [String: Set<String>] {
+        var reactions: [String: Set<String>] = [:]
         for case let .message(message, _) in rows {
-            reactions[message.id] = Set(message.reactions)
+            reactions[message.id] = reactionKeys(message)
         }
         return reactions
     }
 
+    /// A reaction is the same one when its time changes (the server's is more precise than the
+    /// one stored when it arrived), so it doesn't bounce again.
+    private static func reactionKeys(_ message: ChatMessage) -> Set<String> {
+        Set(message.reactions.map { "\($0.senderID) \($0.emoji)" })
+    }
+
     /// Messages on screen that got a reaction since `before`: their badge pops in, or bounces.
-    private func animateAddedReactions(since before: [String: Set<Reaction>]) {
+    private func animateAddedReactions(since before: [String: Set<String>]) {
         let visible = tableView.rows(in: tableView.visibleRect)
         guard visible.length > 0 else { return }
         for row in visible.location..<NSMaxRange(visible) {
             guard case let .message(message, _) = rows[row],
                   let old = before[message.id],
-                  !Set(message.reactions).isSubset(of: old),
+                  !Self.reactionKeys(message).isSubset(of: old),
                   let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageCellView
             else { continue }
             cell.animateReactionAdded(badgeWasShown: !old.isEmpty)
