@@ -42,6 +42,20 @@ func TestVoterIDs(t *testing.T) {
 	}
 }
 
+func TestCardOptionCount(t *testing.T) {
+	x := &table.WrappedXMA{LSInsertXmaAttachment: &table.LSInsertXmaAttachment{
+		ListItemTitleText1: "Yes", ListItemTitleText2: "No", ListItemTitleText3: "Maybe",
+		ListItemsSecondaryDescriptionText: "2 more options",
+	}}
+	if got := cardOptionCount(x); got != 5 {
+		t.Fatalf("cardOptionCount = %d, want 5", got)
+	}
+	x.ListItemTitleText3, x.ListItemsSecondaryDescriptionText = "", ""
+	if got := cardOptionCount(x); got != 2 {
+		t.Fatalf("cardOptionCount without more = %d, want 2", got)
+	}
+}
+
 func TestLeadingNumber(t *testing.T) {
 	for s, want := range map[string]int{"2 more options": 2, "+12 további": 12, "": 0, "more": 0} {
 		if got := leadingNumber(s); got != want {
