@@ -58,7 +58,24 @@ func (c *Core) setCardVoters(pollID string, x *table.WrappedXMA, cs *changeSet) 
 		c.store.SetOptionVoters(pollID, id64(item.id), voters, x.TimestampMs)
 	}
 	c.store.Set(key, strconv.FormatInt(x.TimestampMs, 10))
+	// The card counts more options than are stored: one was added whose option row didn't
+	// come (with Meta's open write, the live sync may leave it out), so fetch the poll again.
+	if id, err := strconv.ParseInt(pollID, 10, 64); err == nil && cardOptionCount(x) > len(c.store.pollOptions(pollID)) {
+		c.queryPoll(x.ThreadKey, id)
+	}
 	c.pollChanged(pollID, cs)
+}
+
+// cardOptionCount is how many options a poll's card says the poll has: the ones it lists (up
+// to three) and its "N more options".
+func cardOptionCount(x *table.WrappedXMA) int {
+	n := 0
+	for _, text := range []string{x.ListItemTitleText1, x.ListItemTitleText2, x.ListItemTitleText3} {
+		if text != "" {
+			n++
+		}
+	}
+	return n + leadingNumber(x.ListItemsSecondaryDescriptionText)
 }
 
 // voterIDs reads the people from a card's picture fallbacks ("/messaging/lightspeed/
@@ -301,11 +318,17 @@ var pollFetching sync.Map
 // before the app saw it (or before poll support) gets its real data, natively. Its result is
 // handled like any table (options and votes stored, so the poll shows and can be voted on).
 func (c *Core) fetchPollDetails(threadKey, pollID int64) {
-	if pollID == 0 || threadKey == 0 {
-		return
-	}
 	if len(c.store.pollOptions(id64(pollID))) > 0 {
 		return // already have it
+	}
+	c.queryPoll(threadKey, pollID)
+}
+
+// queryPoll sends the poll_point_query for a poll (once at a time per poll); its options and
+// votes come back as tables.
+func (c *Core) queryPoll(threadKey, pollID int64) {
+	if pollID == 0 || threadKey == 0 {
+		return
 	}
 	if _, inFlight := pollFetching.LoadOrStore(pollID, true); inFlight {
 		return
