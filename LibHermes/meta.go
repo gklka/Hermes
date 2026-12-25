@@ -81,6 +81,10 @@ func (c *Core) logTableSummary(tbl *table.LSTable) {
 		}
 	}
 	c.log.Debug().Any("tables", counts).Msg("LS table")
+	for _, dis := range tbl.LSDisableSyncForSyncGroup {
+		c.log.Debug().Int64("sync_group", dis.SyncGroup).Any("unrecognized", dis.Unrecognized).
+			Msg("Meta disabled sync for sync group")
+	}
 }
 
 // handleTable stores a LightSpeed table (a sync update or a task's response) and sends what
