@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	zlog "github.com/rs/zerolog/log"
 	"go.mau.fi/util/exhttp"
 	"go.mau.fi/whatsmeow"
 	waStore "go.mau.fi/whatsmeow/store"
@@ -80,6 +81,9 @@ func NewCore(dataDir string, output ...func([]byte)) *Core {
 	var log zerolog.Logger
 	if err == nil {
 		log = zerolog.New(logFile).With().Timestamp().Logger().Level(zerolog.DebugLevel)
+		// messagix's LightSpeed decoder logs to zerolog's global logger (for example when it
+		// skips a stored procedure it doesn't know), which otherwise goes to stderr unseen.
+		zlog.Logger = log.With().Str("component", "lightspeed").Logger().Level(zerolog.InfoLevel)
 	} else {
 		log = zerolog.Nop()
 	}
