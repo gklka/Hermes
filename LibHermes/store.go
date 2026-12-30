@@ -1109,15 +1109,38 @@ const likeSticker = "\U000F0000"
 // stickerSnippet is the snippet Messenger sends for a sticker message (a middle dot).
 const stickerSnippet = "·"
 
+// ownSnippetPrefixes are the words for "You" that Messenger puts before the user's own message in
+// a snippet ("Te: köszi"), in the account's Facebook language.
+var ownSnippetPrefixes = map[string]bool{
+	"You": true, "Te": true, "Du": true, "Vous": true, "Toi": true, "Tú": true, "Tu": true,
+	"Você": true, "Jij": true, "Je": true, "Ty": true, "Vy": true, "Ti": true, "Vi": true,
+	"Sinä": true, "Sen": true, "Siz": true, "Вы": true, "Ви": true, "Ты": true, "Ти": true,
+	"Вие": true, "Εσείς": true, "Εσύ": true,
+}
+
+// trimOwnSnippetPrefix removes Messenger's "You: " from the snippet of the user's own message:
+// the app adds its own.
+func trimOwnSnippetPrefix(snippet string) string {
+	who, text, found := strings.Cut(snippet, ": ")
+	if found && ownSnippetPrefixes[strings.TrimSpace(who)] {
+		return text
+	}
+	return snippet
+}
+
 // MARK: - Conversion to API types
 
 func (s *Store) Conversation(t *threadRow, selfID string) apiConversation {
 	participants := s.Participants(t.ID)
+	snippet := t.Snippet
+	if t.SnippetSenderID == selfID && !t.Type.IsWhatsApp() {
+		snippet = trimOwnSnippetPrefix(snippet)
+	}
 	conv := apiConversation{
 		ID:                      t.ID,
 		Name:                    t.Name,
 		AvatarURL:               t.AvatarURL,
-		Snippet:                 strings.ReplaceAll(t.Snippet, likeSticker, "👍"),
+		Snippet:                 strings.ReplaceAll(snippet, likeSticker, "👍"),
 		SnippetSenderID:         t.SnippetSenderID,
 		LastActivity:            t.LastActivity,
 		IsGroup:                 !t.Type.IsOneToOne(),
@@ -1128,7 +1151,7 @@ func (s *Store) Conversation(t *threadRow, selfID string) apiConversation {
 		RequestList:             t.RequestList(),
 		Participants:            make([]apiParticipant, 0, len(participants)),
 	}
-	if t.Snippet == stickerSnippet {
+	if snippet == stickerSnippet {
 		// Messenger's snippet for stickers (including the big like); use the latest message instead.
 		var text, sender string
 		if s.db.QueryRow(`SELECT text, sender_id FROM messages WHERE thread_id=? ORDER BY timestamp DESC LIMIT 1`, t.ID).
