@@ -74,7 +74,7 @@ AppKit UI (App/) → C bridge (Core/) → LibHermes (Go library)
                                       └─ securehistory → native encrypted backup recovery / history
 ```
 
-- **Login:** Hermes opens your default browser and receives the session automatically after you sign in. With Safari, enable the bundled **Hermes Sign In** helper once and allow it on Facebook. No cookie copying or developer tools are needed. Sessions already saved by Hermes continue to work.
+- **Login:** Hermes opens your default browser and receives the session automatically after you sign in. With Safari, enable the bundled **Hermes Sign In** helper once and allow it on Facebook. To sign in with a Safari profile other than your main one, choose **Use another Safari profile** in the sign-in window and paste the link it copies in that profile. No cookie copying or developer tools are needed. Sessions already saved by Hermes continue to work.
 - **LibHermes:** a reusable Go library owns live messaging, chat discovery, themes, history and the local store. It uses [mautrix-meta](https://github.com/mautrix/meta) and whatsmeow.
 - **Bridge:** Swift sends JSON through `MMRequest`; the C adapter forwards it to LibHermes. See `App/Core/CoreBridge.swift`, `Core/main.go` and `LibHermes/rpc.go`.
 - **Encrypted history:** the native PIN dialog unlocks the backup once. LibHermes retrieves and decrypts HTTP history pages, preserving unread state. The Activity window supports pause/resume and saved queues. No embedded browser or JavaScript execution is involved.
