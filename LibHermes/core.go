@@ -68,6 +68,9 @@ type Core struct {
 	// by loadMissingPictures.
 	pictureLoads sync.Map
 
+	// Fetching what was read on other devices (scheduleReadSync).
+	readSync readSync
+
 	// Whether the app is active, reported to Messenger on connecting (reportAppState).
 	appActive atomic.Bool
 }
@@ -548,6 +551,9 @@ func (c *Core) handleMetaEvent(ctx context.Context, rawEvt any) {
 		c.handleTable(evt)
 		if cli := c.client(); cli != nil {
 			cli.PostHandlePublishResponse(evt)
+		}
+		if isSequenceBump(evt) {
+			c.scheduleReadSync()
 		}
 	case *messagix.ConnectedEvent:
 		c.mu.Lock()

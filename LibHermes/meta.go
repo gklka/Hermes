@@ -401,6 +401,10 @@ func (c *Core) putThread(key int64, threadType table.ThreadType, name, picture, 
 		ID: id, FBKey: fbKey, Type: threadType, Name: name, AvatarURL: picture, Snippet: snippet,
 		SnippetSenderID: senderID, LastActivity: lastActivity, LastRead: lastRead, Folder: folder, MuteUntil: muteUntil,
 	})
+	// The row can be all that tells it was read on another device (read_sync.go).
+	if existing != nil && lastRead > existing.LastRead {
+		c.applyRead(cs, id, lastRead)
+	}
 	cs.thread(id)
 }
 
