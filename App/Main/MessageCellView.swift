@@ -32,6 +32,8 @@ final class MessageCellView: NSTableCellView {
         var reserveAvatarSpace = false
         var avatarURL: String?
         var isFirstInGroup = true
+        /// A reply, or the message after one, in the middle of a run: set apart like a new run.
+        var isSetApart = false
         var maxWidth: CGFloat = 400
         /// The chat's custom theme for outgoing bubbles (one color or a gradient); the default
         /// theme's gradient for plain chats.
@@ -343,8 +345,8 @@ final class MessageCellView: NSTableCellView {
             highlight: BubbleColors.variant(layout.outgoingColors, dark: layout.outgoingColorsDark).last ?? BubbleColors.outgoing
         )
 
-        // Spacing: tight within a run, looser between runs, extra room for tapbacks.
-        let top: CGFloat = layout.isFirstInGroup ? 8 : 1
+        // Spacing: tight within a run, looser between runs and around replies, extra room for tapbacks.
+        let top: CGFloat = layout.isFirstInGroup || layout.isSetApart ? 8 : 1
         let badgeRoom: CGFloat = reactionsBadge.isHidden ? 0 : 12
         topConstraint.constant = top + badgeRoom
         replyTop.constant = top

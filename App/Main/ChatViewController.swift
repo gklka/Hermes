@@ -637,7 +637,8 @@ final class ChatViewController: NSViewController {
             result.append(messageRow(
                 message, in: conversation,
                 continuesPrevious: !startsSection && previous.map { Self.inSameRun($0, message) } ?? false,
-                continuesToNext: next.map { Self.inSameRun(message, $0) } ?? false
+                continuesToNext: next.map { Self.inSameRun(message, $0) } ?? false,
+                isSetApart: Self.showsQuote(message) || previous.map(Self.showsQuote) ?? false
             ))
             if let readers = seenAt[message.id] {
                 result.append(.readers(readers))
@@ -656,10 +657,12 @@ final class ChatViewController: NSViewController {
         return result
     }
 
-    private func messageRow(_ message: ChatMessage, in conversation: Conversation, continuesPrevious: Bool, continuesToNext: Bool) -> Row {
+    private func messageRow(_ message: ChatMessage, in conversation: Conversation, continuesPrevious: Bool, continuesToNext: Bool,
+                            isSetApart: Bool = false) -> Row {
         var layout = MessageCellView.Layout()
         layout.maxWidth = bubbleMaxWidth
         layout.isFirstInGroup = !continuesPrevious
+        layout.isSetApart = isSetApart
         let both = BubbleColors.pair(conversation.bubbleColors, conversation.bubbleColorsDark)
         layout.outgoingColors = both.light
         layout.outgoingColorsDark = both.dark
@@ -680,6 +683,11 @@ final class ChatViewController: NSViewController {
             layout.showAvatar = !continuesToNext
         }
         return .message(message, layout)
+    }
+
+    /// Whether the message shows the one it replies to above it.
+    private static func showsQuote(_ message: ChatMessage) -> Bool {
+        message.replyTo != nil && !message.isUnsent
     }
 
     private static func inSameRun(_ earlier: ChatMessage, _ later: ChatMessage) -> Bool {
