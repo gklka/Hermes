@@ -80,12 +80,12 @@ final class ContactCards {
     }
 
     /// Add to Contacts: a vCard with the person's name, Facebook profile (so it matches by their
-    /// ID) and picture, opened in Contacts, which adds it. Saving it from here (CNSaveRequest)
-    /// lost the picture on an iCloud account; Contacts' own import keeps it.
-    func addContact(userID: String, name: String, avatarURL: String?, in window: NSWindow?) {
+    /// ID) or Instagram one, and picture, opened in Contacts, which adds it. Saving it from here
+    /// (CNSaveRequest) lost the picture on an iCloud account; Contacts' own import keeps it.
+    func addContact(userID: String, name: String, username: String?, avatarURL: String?, in window: NSWindow?) {
         Task {
             do {
-                let card = try await Self.vCard(userID: userID, name: name, avatarURL: avatarURL)
+                let card = try await Self.vCard(userID: userID, name: name, username: username, avatarURL: avatarURL)
                 let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let file = folder.appendingPathComponent("\(name.replacingOccurrences(of: "/", with: "-")).vcf")
@@ -98,7 +98,7 @@ final class ContactCards {
         }
     }
 
-    private static func vCard(userID: String, name: String, avatarURL: String?) async throws -> Data {
+    private static func vCard(userID: String, name: String, username: String?, avatarURL: String?) async throws -> Data {
         let contact = CNMutableContact()
         if let parts = PersonNameComponentsFormatter().personNameComponents(from: name), parts.givenName != nil {
             contact.givenName = parts.givenName ?? ""
@@ -107,9 +107,16 @@ final class ContactCards {
         } else {
             contact.givenName = name
         }
-        let profile = CNSocialProfile(urlString: Facebook.profileURL(of: userID)?.absoluteString, username: nil,
-                                      userIdentifier: userID, service: CNSocialProfileServiceFacebook)
-        contact.socialProfiles = [CNLabeledValue(label: nil, value: profile)]
+        let service = ChatStore.shared.service(ofPerson: userID)
+        if let url = service.profileURL(of: userID, username: username) {
+            let profile = switch service {
+            case .messenger: CNSocialProfile(urlString: url.absoluteString, username: nil, userIdentifier: userID,
+                                             service: CNSocialProfileServiceFacebook)
+            case .instagram: CNSocialProfile(urlString: url.absoluteString, username: username, userIdentifier: nil,
+                                             service: "Instagram")
+            }
+            contact.socialProfiles = [CNLabeledValue(label: nil, value: profile)]
+        }
         var image: NSImage?
         if let avatarURL, let url = URL(string: avatarURL) {
             image = await ImageCache.shared.image(for: url)

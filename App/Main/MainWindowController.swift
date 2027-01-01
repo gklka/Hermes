@@ -18,7 +18,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
             defer: false
         )
         window.minSize = NSSize(width: 640, height: 420)
-        window.title = "Messenger"
+        window.title = Accounts.service.name
         window.isReleasedWhenClosed = false
         // Stay on its Space. moveToActiveSpace made the window follow the active Space on every
         // activation — including the implicit re-activation during a Space switch — so returning
@@ -87,7 +87,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
 
     private func subscribePresence(_ conversation: Conversation?) {
         guard let conversation, !conversation.isGroup, conversation.id != presenceThreadID,
-              ChatStore.shared.connectionState == .connected else { return }
+              ChatStore.shared.isConnected(conversation.id) else { return }
         presenceThreadID = conversation.id
         ChatStore.shared.subscribePresence(conversation.id)
     }
@@ -97,7 +97,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
 
     private func updateTitle(_ conversation: Conversation?) {
         guard let window else { return }
-        window.title = conversation?.name ?? "Messenger"
+        window.title = conversation?.name ?? ChatStore.shared.title
         window.subtitle = Self.subtitle(for: conversation)
         chatButtons?.show(ChatToolbarButtons.kinds(for: conversation, hasPinnedMessages: hasPinnedMessages))
         if let conversation, conversation.isMarketplace {
@@ -151,17 +151,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
         split.presentAsSheet(MembersViewController(threadID: conversation.id))
     }
 
-    /// The connection state, or the chat's member count or presence. Also used by chat windows.
+    /// The connection state, or the chat's network (if chats of both are shown) with its member
+    /// count or presence. Also used by chat windows.
     static func subtitle(for conversation: Conversation?) -> String {
-        switch ChatStore.shared.connectionState {
+        let store = ChatStore.shared
+        switch conversation.map({ store.connectionState(of: store.accountKey(of: $0.id)) }) ?? store.connectionState {
         case .connecting: return "Connecting…"
         case .disconnected: return "Waiting for network…"
         default:
             guard let conversation else { return "" }
-            if conversation.isGroup {
-                return "\(conversation.participants.count) people"
-            }
-            return ChatStore.shared.presence[conversation.id].map { presenceText($0) } ?? ""
+            let detail = conversation.isGroup ? "\(conversation.participants.count) people"
+                : store.presence[conversation.id].map { presenceText($0) } ?? ""
+            let service = store.showsServices ? store.service(of: conversation.id).name : ""
+            return [service, detail].filter { !$0.isEmpty }.joined(separator: " · ")
         }
     }
 

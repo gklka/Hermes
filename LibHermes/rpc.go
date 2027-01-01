@@ -163,6 +163,11 @@ func (c *Core) dispatch(req rpcRequest, received time.Time) (any, error) {
 	ctx, cancel := requestContext(received)
 	defer cancel()
 
+	if c.isInstagram() {
+		if result, handled, err := c.dispatchInstagram(ctx, req.Method, p); handled {
+			return result, err
+		}
+	}
 	switch req.Method {
 	case "history.status":
 		return c.historyStatus(), nil

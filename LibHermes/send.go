@@ -93,6 +93,9 @@ func (c *Core) prepareText(threadID, text, replyTo string, mentions []apiMention
 	if err != nil {
 		return nil, err
 	}
+	if c.isInstagram() {
+		return c.prepareInstagramText(t, text, replyTo, mentions), nil
+	}
 	out := newOutgoing()
 	reply := c.replyPreview(replyTo)
 
@@ -332,6 +335,9 @@ func (c *Core) prepareMedia(threadID string, paths []string) (sendFunc, error) {
 			return nil, err
 		}
 		files = append(files, f)
+	}
+	if c.isInstagram() {
+		return c.prepareInstagramMedia(t, files), nil
 	}
 	out := newOutgoing()
 	attachments := make([]apiAttachment, len(files))

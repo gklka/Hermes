@@ -9,11 +9,7 @@ final class CallManager {
 
     func startCall(threadID: String, video: Bool) {
         Task {
-            struct Params: Encodable { let threadID: String }
-            struct Result: Decodable { let path: String }
-            let path = (try? await CoreBridge.shared.call("threads.browserPath", Params(threadID: threadID), as: Result.self).path)
-                ?? "/messages/t/\(threadID)/"
-            guard let url = URL(string: "https://www.facebook.com\(path)") else { return }
+            guard let url = await ChatStore.shared.webURL(for: threadID) else { return }
             NSWorkspace.shared.open(url)
         }
     }

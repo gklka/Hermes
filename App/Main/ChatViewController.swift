@@ -457,7 +457,7 @@ final class ChatViewController: NSViewController {
             compose.mentionCandidates = []
             return
         }
-        let selfID = store.account?.id
+        let selfID = store.selfID(in: conversation.id)
         let people = conversation.isEncrypted ? [] : conversation.participants
             .filter { $0.id != selfID && !$0.name.isEmpty }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -584,7 +584,7 @@ final class ChatViewController: NSViewController {
         }
 
         let messages = store.messages(in: threadID)
-        let seenAt = Self.readPositions(in: messages, of: conversation, selfID: store.account?.id)
+        let seenAt = Self.readPositions(in: messages, of: conversation, selfID: store.selfID(in: conversation.id))
         var result: [Row] = []
         if EncryptedHistoryImporter.shared.isPending(threadID) {
             // Queued or loading an encrypted HTTP history page.
@@ -1024,7 +1024,7 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
                 if !sizing { pollViews[message.id] = bubbles }
             }
             // You as the chat's members list has you (with your picture; the account may not have it).
-            bubbles.me = store.account.map { account in
+            bubbles.me = store.account(in: message.threadID).map { account in
                 store.conversation(message.threadID)?.participants.first { $0.id == account.id }
                     ?? Participant(id: account.id, name: account.name, avatarURL: account.avatarURL)
             }

@@ -6,12 +6,23 @@ type apiAccount struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	AvatarURL string `json:"avatarURL,omitempty"`
+	// Service is which network the account is on: serviceInstagram, or "" for Messenger.
+	Service string `json:"service,omitempty"`
+	// Username is the Instagram username.
+	Username string `json:"username,omitempty"`
+	// SessionUserID is who the session cookies name, when that isn't ID (on Instagram, ID is the
+	// account's messaging ID, as in its chats and messages).
+	SessionUserID string `json:"sessionUserID,omitempty"`
 }
+
+// serviceInstagram is apiAccount.Service for an Instagram account.
+const serviceInstagram = "instagram"
 
 type apiParticipant struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	AvatarURL     string `json:"avatarURL,omitempty"`
+	Username      string `json:"username,omitempty"` // on Instagram
 	ReadWatermark int64  `json:"readWatermark,omitempty"`
 	// Detail is what Messenger's people search says about someone ("Friends", a mutual friend).
 	Detail string `json:"detail,omitempty"`

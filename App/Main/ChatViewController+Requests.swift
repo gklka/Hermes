@@ -32,7 +32,7 @@ extension ChatViewController {
 
     /// The person who wrote (a 1:1 request's other participant).
     private func senderName(of conversation: Conversation) -> String {
-        conversation.participants.first { $0.id != store.account?.id }?.name ?? conversation.name
+        conversation.participants.first { !store.isSelf($0.id) }?.name ?? conversation.name
     }
 
     private func acceptRequest() {
@@ -59,8 +59,8 @@ extension ChatViewController {
 
     private func blockRequest() {
         guard let threadID, let window = view.window, let conversation = store.conversation(threadID),
-              let person = conversation.participants.first(where: { $0.id != store.account?.id }) else { return }
-        NSAlert.confirm("Block \(person.name)?", detail: "They won't be able to message or call you on Messenger, and the request is deleted.",
+              let person = conversation.participants.first(where: { !store.isSelf($0.id) }) else { return }
+        NSAlert.confirm("Block \(person.name)?", detail: "They won't be able to message or call you on \(store.service(of: threadID).name), and the request is deleted.",
                         button: "Block", in: window) { [store] in
             try await store.block(userID: person.id)
             try await store.deleteThread(threadID)

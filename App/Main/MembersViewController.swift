@@ -78,7 +78,7 @@ final class MembersViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// Loads the chat's members (you last, everyone else by name) and refreshes the list.
     private func reloadMembers() {
-        let selfID = ChatStore.shared.account?.id
+        let selfID = ChatStore.shared.selfID(in: threadID)
         members = (ChatStore.shared.conversation(threadID)?.participants ?? []).sorted { a, b in
             if (a.id == selfID) != (b.id == selfID) { return b.id == selfID }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
@@ -87,7 +87,7 @@ final class MembersViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     private func isYou(_ person: Participant) -> Bool {
-        person.id == ChatStore.shared.account?.id
+        ChatStore.shared.isSelf(person.id)
     }
 
     /// The person right-clicked or double-clicked; not you, and not the "Add member" row.
@@ -108,6 +108,8 @@ final class MembersViewController: NSViewController, NSTableViewDataSource, NSTa
         panel.noteText = "Search for people to add to this group."
         panel.excludedIDs = Set(members.map(\.id))
         let threadID = threadID
+        // Only people on the group's network can be added.
+        panel.groupThreadID = threadID
         panel.onCreate = { userIDs in
             guard !userIDs.isEmpty else { return }
             Task { try? await ChatStore.shared.addParticipants(to: threadID, userIDs: userIDs) }
@@ -133,7 +135,7 @@ final class MembersViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     private func viewProfile(_ person: Participant) {
-        guard let url = Facebook.profileURL(of: person.id) else { return }
+        guard let url = ChatStore.shared.service(of: threadID).profileURL(of: person.id, username: person.username) else { return }
         NSWorkspace.shared.open(url)
     }
 

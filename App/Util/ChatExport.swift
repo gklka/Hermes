@@ -61,9 +61,9 @@ enum ChatExport {
 
     static func transcript(of conversation: Conversation, messages: [ChatMessage]) -> String {
         let store = ChatStore.shared
-        let myName = store.account?.name ?? "Me"
+        let myName = store.account(in: conversation.id)?.name ?? "Me"
         func name(_ senderID: String?, isFromMe: Bool = false) -> String {
-            if isFromMe || senderID == store.account?.id { return myName }
+            if isFromMe || senderID == store.selfID(in: conversation.id) { return myName }
             guard let senderID else { return "Unknown" }
             if let participant = store.participant(senderID, in: conversation.id), !participant.name.isEmpty {
                 return participant.name

@@ -2,6 +2,7 @@ package libhermes
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -15,21 +16,14 @@ import (
 // before its people's contact rows, so it would be "Unknown" until opened. Such people are
 // looked up with GetContactsFullTask as soon as their chat is sent to the app.
 
-var (
-	nameLookupLock sync.Mutex
-	// When each person was last looked up, so a name Messenger doesn't give isn't asked for
-	// over and over.
-	nameLookups = map[string]time.Time{}
-)
+// nameLookups is when each person was last looked up (user ID → time.Time), so a name Messenger
+// doesn't give isn't asked for over and over.
+type nameLookups struct{ sync.Map }
 
 const nameLookupRetry = 10 * time.Minute
 
 // forgetNameLookups drops who was looked up (at logout).
-func forgetNameLookups() {
-	nameLookupLock.Lock()
-	nameLookups = map[string]time.Time{}
-	nameLookupLock.Unlock()
-}
+func (c *Core) forgetNameLookups() { c.nameLookups.Clear() }
 
 // lookUpNames asks for the names (and avatars) of the chat's people who lack one. This covers
 // unnamed chats (1:1 chats, unnamed groups) whose people arrive before their contact rows, and
@@ -38,7 +32,6 @@ func forgetNameLookups() {
 func (c *Core) lookUpNames(t *threadRow, conv apiConversation) {
 	self := c.selfID()
 	var ids []string
-	nameLookupLock.Lock()
 	for _, p := range conv.Participants {
 		if p.ID == self || p.ID == "" {
 			continue
@@ -48,13 +41,12 @@ func (c *Core) lookUpNames(t *threadRow, conv apiConversation) {
 		if p.Name != "" && p.AvatarURL != "" {
 			continue
 		}
-		if last, ok := nameLookups[p.ID]; ok && time.Since(last) < nameLookupRetry {
+		if last, ok := c.nameLookups.Load(p.ID); ok && time.Since(last.(time.Time)) < nameLookupRetry {
 			continue
 		}
-		nameLookups[p.ID] = time.Now()
+		c.nameLookups.Store(p.ID, time.Now())
 		ids = append(ids, p.ID)
 	}
-	nameLookupLock.Unlock()
 	if len(ids) == 0 {
 		return
 	}
@@ -75,33 +67,51 @@ func (c *Core) lookUpAllNames() {
 }
 
 // forgetNameLookup lets the person be looked up again right away (the lookup couldn't run).
-func forgetNameLookup(userID string) {
-	nameLookupLock.Lock()
-	delete(nameLookups, userID)
-	nameLookupLock.Unlock()
-}
+func (c *Core) forgetNameLookup(userID string) { c.nameLookups.Delete(userID) }
 
 func (c *Core) lookUpName(userID string) {
 	key, err := strconv.ParseInt(userID, 10, 64)
 	if err != nil {
 		return
 	}
-	cli := c.client()
-	if cli == nil {
-		forgetNameLookup(userID)
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if c.isInstagram() {
+		cli, err := c.requireInstagram()
+		if err == nil {
+			err = c.fetchInstagramUser(ctx, cli, userID)
+		}
+		if err != nil {
+			c.log.Debug().Err(err).Str("user_id", userID).Msg("Couldn't look up an Instagram name")
+			if errors.Is(err, errNotConnected) {
+				c.forgetNameLookup(userID)
+			}
+			return
+		}
+		c.emitChatsWith(userID)
+		return
+	}
+	cli := c.client()
+	if cli == nil {
+		c.forgetNameLookup(userID)
+		return
+	}
 	resp, err := cli.ExecuteTasks(ctx, &socket.GetContactsFullTask{ContactID: key})
 	if err != nil || resp == nil {
 		c.log.Warn().Err(err).Str("user_id", userID).Msg("Couldn't look up a name")
 		// E.g. not connected yet: the chat's next update tries again.
-		forgetNameLookup(userID)
+		c.forgetNameLookup(userID)
 		return
 	}
 	// Saves the contact like any sync.
 	c.handleTable(resp)
+	chats := c.emitChatsWith(userID)
+	c.log.Info().Str("user_id", userID).Int("contacts", len(resp.LSDeleteThenInsertContact)).
+		Int("chats", chats).Msg("Looked up a name")
+}
+
+// emitChatsWith sends the chats the person is in again, returning how many.
+func (c *Core) emitChatsWith(userID string) int {
 	cs := newChangeSet()
 	for _, threadID := range c.store.ThreadsWithParticipant(userID) {
 		cs.thread(threadID)
@@ -110,7 +120,6 @@ func (c *Core) lookUpName(userID string) {
 	if c.store.GetThread(userID) != nil {
 		cs.thread(userID)
 	}
-	c.log.Info().Str("user_id", userID).Int("contacts", len(resp.LSDeleteThenInsertContact)).
-		Int("chats", len(cs.threads)).Msg("Looked up a name")
 	c.flush(cs)
+	return len(cs.threads)
 }

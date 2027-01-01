@@ -5,7 +5,7 @@ import QuickLookUI
 // opening its attachments in Quick Look.
 
 extension ChatViewController: MessageCellDelegate {
-    private var selfID: String? { store.account?.id }
+    private var selfID: String? { threadID.flatMap { store.selfID(in: $0) } }
 
     private func myReaction(to message: ChatMessage) -> String? {
         message.reactions.first { $0.senderID == selfID }?.emoji
@@ -309,7 +309,7 @@ extension ChatViewController: MessageCellDelegate {
         let people = message.reactions.map { reaction -> ReactionsViewController.Entry in
             let participant = store.participant(reaction.senderID, in: message.threadID)
             let date = reaction.timestamp.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
-            if reaction.senderID == selfID, let account = store.account {
+            if reaction.senderID == selfID, let account = store.account(in: message.threadID) {
                 // The account itself often has no picture; your contact entry does.
                 return .init(emoji: reaction.emoji, name: "You", avatarURL: participant?.avatarURL ?? account.avatarURL, date: date)
             }
@@ -583,6 +583,7 @@ extension ChatViewController: MessageCellDelegate {
         let name: String
         /// Their Facebook name when `name` is a contact nickname.
         let realName: String?
+        let username: String?
         let avatarURL: String?
         /// The message whose avatar was clicked (its cell anchors the contact card).
         let messageID: String
@@ -592,7 +593,7 @@ extension ChatViewController: MessageCellDelegate {
         guard !message.isFromMe else { return nil }
         let participant = store.participant(message.senderID, in: message.threadID)
         let sender = Sender(id: message.senderID, name: participant?.name ?? "Unknown", realName: participant?.realName,
-                            avatarURL: participant?.avatarURL, messageID: message.id)
+                            username: participant?.username, avatarURL: participant?.avatarURL, messageID: message.id)
         let menu = NSMenu()
         @discardableResult
         func add(_ title: String, symbol: String, action: Selector) -> NSMenuItem {
@@ -630,7 +631,8 @@ extension ChatViewController: MessageCellDelegate {
     }
 
     @objc private func viewSenderProfile(_ sender: NSMenuItem) {
-        guard let person = sender.representedObject as? Sender, let url = Facebook.profileURL(of: person.id) else { return }
+        guard let person = sender.representedObject as? Sender,
+              let url = store.service(ofPerson: person.id).profileURL(of: person.id, username: person.username) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -652,12 +654,12 @@ extension ChatViewController: MessageCellDelegate {
     @objc private func addSenderToContacts(_ sender: NSMenuItem) {
         guard let person = sender.representedObject as? Sender else { return }
         ContactCards.shared.addContact(userID: person.id, name: person.realName ?? person.name,
-                                       avatarURL: person.avatarURL, in: view.window)
+                                       username: person.username, avatarURL: person.avatarURL, in: view.window)
     }
 
     @objc private func blockSender(_ sender: NSMenuItem) {
         guard let person = sender.representedObject as? Sender, let window = view.window else { return }
-        NSAlert.confirm("Block \(person.name)?", detail: "They won't be able to message or call you on Messenger.",
+        NSAlert.confirm("Block \(person.name)?", detail: "They won't be able to message or call you on \(store.service(ofPerson: person.id).name).",
                         button: "Block", in: window) { [store] in
             try await store.block(userID: person.id)
         }

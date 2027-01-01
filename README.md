@@ -1,10 +1,10 @@
 # Hermes
 
-An unofficial, learning-purpose macOS client for Facebook Messenger with a native AppKit UI modeled on Apple's Messages.
+An unofficial, learning-purpose macOS client for Facebook Messenger and Instagram direct messages with a native AppKit UI modeled on Apple's Messages.
 
 **Website: [gklka.github.io/Hermes](https://gklka.github.io/Hermes/)**
 
-> **Not affiliated with Meta.** This is an independent project. It is not made, endorsed or supported by Meta Platforms, Inc. Facebook, Messenger and their logos are trademarks of Meta Platforms, Inc.
+> **Not affiliated with Meta.** This is an independent project. It is not made, endorsed or supported by Meta Platforms, Inc. Facebook, Messenger, Instagram and their logos are trademarks of Meta Platforms, Inc.
 
 <p align="center"><img src="docs/screenshot.png" alt="Hermes showing a chat list and a conversation with a link preview, a tapback and the typing bubble" width="760"></p>
 
@@ -46,6 +46,14 @@ No Electron and no web page in a window. Hermes is written in Swift with AppKit,
 - Start chats with anyone on Messenger, see a group's members, mute, mark read or unread, delete, leave and block.
 - Native encrypted history through LibHermes, unlocked once with your PIN; themes from thread metadata and the HTTP catalog.
 
+### Instagram
+
+Add an Instagram account with **File › Add Account › Instagram…**. Its chats are in the same list as your Messenger ones, each with a badge for its network, and both stay connected.
+
+- 1:1 and group chats with live sync and history: text, replies, photos, videos, voice messages, GIFs, stickers, and shared posts and reels as cards.
+- Tapbacks, edit, unsend, pinned messages, typing indicators, read receipts, message requests, and finding people by name or username.
+- Each file is sent as its own message. Themes, polls and active status are Messenger's only, calls open in the browser, and disappearing photos and videos are only named (Instagram has to show them).
+
 ### What Hermes will never have
 
 Hermes is for messaging. These won't be added, ever:
@@ -70,6 +78,7 @@ Hermes is for messaging. These won't be added, ever:
 ```
 AppKit UI (App/) → C bridge (Core/) → LibHermes (Go library)
                                       ├─ messagix → LightSpeed / HTTP GraphQL
+                                      ├─ instameow → Instagram's web API and socket
                                       ├─ whatsmeow → Signal messaging / encrypted media
                                       └─ securehistory → native encrypted backup recovery / history
 ```

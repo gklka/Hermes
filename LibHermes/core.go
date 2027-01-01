@@ -22,6 +22,7 @@ import (
 	waTypes "go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 
+	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
@@ -55,6 +56,15 @@ type Core struct {
 	account      *apiAccount
 	initialTable *table.LSTable
 
+	// The connection of an Instagram account (instagram.go), in place of cli and e2ee.
+	ig          *instameow.Client
+	igConnected bool
+	igRefusedAt time.Time // when its socket last refused the session
+	igMailboxAt time.Time // when the newest chats were last loaded
+	igStoreLock sync.Mutex
+	// Where each request list's next page starts (under threadPageMu).
+	igRequestCursors map[string]string
+
 	pendingLock sync.Mutex
 	pending     map[string]pendingSend // otid → local echo
 
@@ -63,6 +73,10 @@ type Core struct {
 	// connection doesn't hold back showing the next.
 	prepareQueue chan func()
 	sendQueue    chan func()
+
+	threadMap       threadMappings
+	nameLookups     nameLookups
+	backfillRunning sync.Map // chats whose older history is being fetched
 
 	// Link pictures and video thumbnails already asked for this launch ("<message>/<attachment>"),
 	// by loadMissingPictures.
@@ -75,11 +89,14 @@ type Core struct {
 	appActive atomic.Bool
 }
 
+// configureMessagix guards messagix's global settings: several engines can start at once.
+var configureMessagix sync.Once
+
 func NewCore(dataDir string, output ...func([]byte)) *Core {
 	// Messenger's connection is tried again sooner than messagix's default (up to 5 minutes
 	// after repeated failures: the app showed "Waiting for network…" long after it was back).
 	// The app also reconnects at once when the network comes back (reconnectNow).
-	messagix.MaxConnectBackoff = 30 * time.Second
+	configureMessagix.Do(func() { messagix.MaxConnectBackoff = 30 * time.Second })
 	logFile, err := os.OpenFile(filepath.Join(dataDir, "core.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	var log zerolog.Logger
 	if err == nil {
@@ -156,7 +173,11 @@ func (c *Core) Start(ready chan struct{}) {
 	}
 	c.cookies = savedCookies
 	c.setState(stateConnecting, "")
-	go c.connectWithRetry()
+	if c.isInstagram() {
+		go c.connectInstagramWithRetry()
+	} else {
+		go c.connectWithRetry()
+	}
 }
 
 // MARK: - State
@@ -297,7 +318,7 @@ func (c *Core) loadCookies() *cookies.Cookies {
 		c.log.Err(err).Msg("Failed to parse saved cookies")
 		return nil
 	}
-	ck.Platform = types.Facebook
+	ck.Platform = platformOf(ck.GetAll())
 	return ck
 }
 
@@ -315,14 +336,12 @@ func (c *Core) saveCookies() {
 
 // Login validates browser cookies by loading the messages page, then connects.
 func (c *Core) Login(ctx context.Context, values map[string]string) error {
-	ck := &cookies.Cookies{Platform: types.Facebook}
-	converted := make(map[cookies.MetaCookieName]string, len(values))
-	for k, v := range values {
-		converted[cookies.MetaCookieName(k)] = v
-	}
-	ck.UpdateValues(converted)
+	ck := newCookies(values)
 	if missing := ck.GetMissingCookieNames(); len(missing) > 0 {
 		return fmt.Errorf("missing cookies: %v", missing)
+	}
+	if ck.Platform == types.Instagram {
+		return c.loginInstagram(ctx, ck)
 	}
 
 	cli := c.newClient(ck)
@@ -403,8 +422,8 @@ func (c *Core) forgetAccount() {
 	_ = os.RemoveAll(filepath.Join(c.dataDir, "history-http"))
 	c.historyMu.Unlock()
 	_ = c.store.Wipe()
-	forgetThreadMappings()
-	forgetNameLookups()
+	c.forgetThreadMappings()
+	c.forgetNameLookups()
 	c.pendingLock.Lock()
 	c.pending = make(map[string]pendingSend)
 	c.pendingLock.Unlock()
@@ -492,6 +511,10 @@ func (c *Core) attach(cli *messagix.Client, initialTable *table.LSTable) {
 // the Mac woke), instead of waiting out messagix's backoff. A new connection loop replaces the
 // waiting one; it reports a reconnect, like messagix's own.
 func (c *Core) reconnectNow(reason string) {
+	if c.isInstagram() {
+		c.reconnectInstagramNow(reason)
+		return
+	}
 	c.mu.Lock()
 	cli, ctx := c.cli, c.connCtx
 	c.mu.Unlock()
@@ -529,8 +552,9 @@ func (c *Core) persistCookiesPeriodically(ctx context.Context) {
 
 func (c *Core) disconnect() {
 	c.mu.Lock()
-	cli, e2ee, cancel := c.cli, c.e2ee, c.cancel
-	c.cli, c.e2ee, c.cancel, c.connCtx = nil, nil, nil, nil
+	cli, e2ee, ig, cancel := c.cli, c.e2ee, c.ig, c.cancel
+	c.cli, c.e2ee, c.ig, c.cancel, c.connCtx = nil, nil, nil, nil, nil
+	c.igConnected = false
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -541,6 +565,10 @@ func (c *Core) disconnect() {
 	}
 	if e2ee != nil {
 		e2ee.Disconnect()
+	}
+	if ig != nil {
+		ig.SetEventHandler(nil)
+		ig.Disconnect()
 	}
 	c.saveCookies()
 }

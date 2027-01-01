@@ -110,6 +110,10 @@ func OpenStore(path string) (*Store, error) {
 	// Columns added since: these fail harmlessly once they exist.
 	_, _ = db.Exec(`ALTER TABLE messages ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = db.Exec(`ALTER TABLE reactions ADD COLUMN timestamp INTEGER NOT NULL DEFAULT 0`)
+	// Instagram people: their username and Instagram ID (contacts.id is their messaging ID).
+	_, _ = db.Exec(`ALTER TABLE contacts ADD COLUMN username TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`ALTER TABLE contacts ADD COLUMN ig_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS contacts_ig_id ON contacts (ig_id) WHERE ig_id<>''`)
 	s := &Store{db: db}
 	s.convertCallLogLinks()
 	s.groupSplitAlbums()
@@ -320,9 +324,9 @@ func (s *Store) UpsertContact(id, name, avatarURL string) {
 // SearchContacts finds contacts by name (case-insensitive), excluding yourself.
 func (s *Store) SearchContacts(query, selfID string, limit int) []apiParticipant {
 	rows, err := s.db.Query(`
-		SELECT id, name, avatar_url FROM contacts
-		WHERE name<>'' AND id<>? AND name LIKE ? ESCAPE '\'
-		ORDER BY name COLLATE NOCASE LIMIT ?`,
+		SELECT id, name, avatar_url, username FROM contacts
+		WHERE name<>'' AND id<>?1 AND (name LIKE ?2 ESCAPE '\' OR username LIKE ?2 ESCAPE '\')
+		ORDER BY name COLLATE NOCASE LIMIT ?3`,
 		selfID, "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query)+"%", limit)
 	if err != nil {
 		return nil
@@ -331,7 +335,7 @@ func (s *Store) SearchContacts(query, selfID string, limit int) []apiParticipant
 	out := []apiParticipant{}
 	for rows.Next() {
 		var p apiParticipant
-		if rows.Scan(&p.ID, &p.Name, &p.AvatarURL) == nil {
+		if rows.Scan(&p.ID, &p.Name, &p.AvatarURL, &p.Username) == nil {
 			out = append(out, p)
 		}
 	}
@@ -615,6 +619,7 @@ type participantRow struct {
 	UserID        string
 	Name          string
 	AvatarURL     string
+	Username      string
 	ReadWatermark int64
 }
 
@@ -694,7 +699,7 @@ func (s *Store) SetReadWatermark(threadID, userID string, ts int64) {
 
 func (s *Store) Participants(threadID string) []participantRow {
 	rows, err := s.db.Query(`
-		SELECT p.user_id, COALESCE(NULLIF(p.nickname, ''), c.name, ''), COALESCE(c.avatar_url, ''), p.read_watermark
+		SELECT p.user_id, COALESCE(NULLIF(p.nickname, ''), c.name, ''), COALESCE(c.avatar_url, ''), COALESCE(c.username, ''), p.read_watermark
 		FROM participants p LEFT JOIN contacts c ON c.id = p.user_id
 		WHERE p.thread_id=?`, threadID)
 	if err != nil {
@@ -704,7 +709,7 @@ func (s *Store) Participants(threadID string) []participantRow {
 	var out []participantRow
 	for rows.Next() {
 		var p participantRow
-		if rows.Scan(&p.UserID, &p.Name, &p.AvatarURL, &p.ReadWatermark) == nil {
+		if rows.Scan(&p.UserID, &p.Name, &p.AvatarURL, &p.Username, &p.ReadWatermark) == nil {
 			out = append(out, p)
 		}
 	}
@@ -1197,7 +1202,7 @@ func (s *Store) Conversation(t *threadRow, selfID string) apiConversation {
 	var others []participantRow
 	for _, p := range participants {
 		conv.Participants = append(conv.Participants, apiParticipant{
-			ID: p.UserID, Name: p.Name, AvatarURL: p.AvatarURL, ReadWatermark: p.ReadWatermark,
+			ID: p.UserID, Name: p.Name, AvatarURL: p.AvatarURL, Username: p.Username, ReadWatermark: p.ReadWatermark,
 		})
 		if p.UserID != selfID {
 			others = append(others, p)

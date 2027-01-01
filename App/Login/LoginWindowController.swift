@@ -3,50 +3,51 @@ import SafariServices
 
 /// Opens the default browser and receives the authenticated session automatically.
 ///
-/// The window: the app icon on a blue header, the three steps of signing in (turn on the Safari
-/// extension, sign in to Facebook, Hermes continues) with where you are, one button for what to do
-/// next, and "How does this work?", which explains the extension and what happens to your data.
+/// The window: the app icon on a colored header with the choice of Messenger or Instagram (for a
+/// new account), the three steps of signing in (turn on the Safari extension, sign in on the
+/// website, Hermes continues) with where you are, one button for what to do next, and "How does
+/// this work?", which explains the extension and what happens to your data.
 final class LoginWindowController: NSWindowController, NSWindowDelegate {
-    private let onCookies: ([String: String]) -> Void
+    private let onCookies: ([String: String], MessagingService) -> Void
+    private var service = Accounts.service
+    /// An account that logged in before stays on its network.
+    private let canChooseService = !DemoMode.isOn && Accounts.current?.userID == nil
+    private let header = GradientView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let servicePicker = NSSegmentedControl(labels: MessagingService.allCases.map(\.name), trackingMode: .selectOne, target: nil, action: nil)
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let actionButton = NSButton(title: "Sign In", target: nil, action: nil)
     private let infoButton = NSButton(title: "How does this work?", target: nil, action: nil)
     private let profileButton = NSButton(title: "", target: nil, action: nil)
-    /// The first two steps' texts are set in `updateSteps`.
-    private let steps = [
-        SignInStepView(number: 1, title: "", detail: ""),
-        SignInStepView(number: 2, title: "", detail: ""),
-        SignInStepView(number: 3, title: "Hermes continues by itself",
-                       detail: "The sign-in tab closes and your chats appear."),
-    ]
+    /// Their texts are set in `updateSteps`.
+    private let steps = [SignInStepView(number: 1), SignInStepView(number: 2), SignInStepView(number: 3)]
     private var infoPopover: NSPopover?
     private var task: Task<Void, Never>?
     private var request: BrowserSignInHandoff.Request?
     private var started = false
     private var extensionID: String { (Bundle.main.bundleIdentifier ?? "") + ".SafariSignIn" }
-    private static let loginURL = URL(string: "https://www.facebook.com/login/")!
 
     /// Whether to sign in with a Safari profile other than the one links open in. Remembered, so
-    /// signing in again or adding an account doesn't open Facebook in the wrong profile.
+    /// signing in again or adding an account doesn't open the website in the wrong profile.
     private var usesOtherProfile: Bool {
         get { UserDefaults.standard.bool(forKey: "SignInWithOtherSafariProfile") }
         set { UserDefaults.standard.set(newValue, forKey: "SignInWithOtherSafariProfile") }
     }
 
-    init(onCookies: @escaping ([String: String]) -> Void) {
+    init(onCookies: @escaping ([String: String], MessagingService) -> Void) {
         self.onCookies = onCookies
         // Tall enough for a two-line status under the steps.
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 575),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: canChooseService ? 615 : 575),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = "Sign In to Messenger"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
-        updateSteps()
         window.contentView = makeContent()
+        updateService()
         show(step: 1)
     }
 
@@ -58,9 +59,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
     private func makeContent() -> NSView {
         let content = NSView()
 
-        // The header: the app icon, title and what this is, on the icon's blue.
-        let header = GradientView(colors: [NSColor(srgbRed: 0.04, green: 0.44, blue: 1, alpha: 1),
-                                           NSColor(srgbRed: 0.33, green: 0.36, blue: 0.98, alpha: 1)])
+        // The header: the app icon, title and what this is, on the network's colors.
         let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.shadow = {
@@ -70,17 +69,20 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
             shadow.shadowOffset = NSSize(width: 0, height: -4)
             return shadow
         }()
-        let title = NSTextField(labelWithString: "Sign in to Messenger")
-        title.font = .systemFont(ofSize: 24, weight: .bold)
-        title.textColor = .white
-        let subtitle = NSTextField(wrappingLabelWithString: "Hermes signs in with your Facebook account in Safari, so your password only ever goes to Facebook.")
-        subtitle.font = .systemFont(ofSize: 13)
-        subtitle.textColor = NSColor.white.withAlphaComponent(0.85)
-        subtitle.alignment = .center
-        let headerStack = NSStackView(views: [icon, title, subtitle])
+        titleLabel.font = .systemFont(ofSize: 24, weight: .bold)
+        titleLabel.textColor = .white
+        subtitleLabel.font = .systemFont(ofSize: 13)
+        subtitleLabel.textColor = NSColor.white.withAlphaComponent(0.85)
+        subtitleLabel.alignment = .center
+        servicePicker.target = self
+        servicePicker.action = #selector(serviceChosen)
+        servicePicker.setAccessibilityLabel("Service to sign in to")
+        servicePicker.isHidden = !canChooseService
+        let headerStack = NSStackView(views: [icon, titleLabel, subtitleLabel, servicePicker])
         headerStack.orientation = .vertical
         headerStack.spacing = 8
         headerStack.setCustomSpacing(14, after: icon)
+        headerStack.setCustomSpacing(14, after: subtitleLabel)
 
         // The steps, what's happening (or went wrong), and the buttons.
         let stepStack = NSStackView(views: steps)
@@ -130,7 +132,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
             headerStack.topAnchor.constraint(equalTo: header.topAnchor, constant: 40),
             headerStack.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -26),
             headerStack.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-            subtitle.widthAnchor.constraint(equalToConstant: 360),
+            subtitleLabel.widthAnchor.constraint(equalToConstant: 360),
             icon.widthAnchor.constraint(equalToConstant: 88),
             icon.heightAnchor.constraint(equalToConstant: 88),
 
@@ -150,6 +152,35 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
             step.widthAnchor.constraint(equalTo: stepStack.widthAnchor).isActive = true
         }
         return content
+    }
+
+    /// Shows the network being signed in to.
+    private func updateService() {
+        window?.title = "Sign In to \(service.name)"
+        header.colors = service.headerColors
+        titleLabel.stringValue = "Sign in to \(service.name)"
+        subtitleLabel.stringValue = "Hermes signs in with your \(service.siteName) account in Safari, so your password only ever goes to \(service.siteName)."
+        servicePicker.selectedSegment = MessagingService.allCases.firstIndex(of: service) ?? 0
+        updateSteps()
+    }
+
+    /// Messenger or Instagram chosen: a sign-in already started for the other one is dropped.
+    @objc private func serviceChosen() {
+        let chosen = MessagingService.allCases[servicePicker.selectedSegment]
+        guard chosen != service else { return }
+        infoPopover?.close()
+        service = chosen
+        updateService()
+        showReady()
+    }
+
+    /// Waiting for Sign In to be clicked.
+    private func showReady() {
+        cancelHandoff()
+        showStatus("")
+        show(step: 1)
+        actionButton.title = "Sign In"
+        actionButton.action = #selector(signIn)
     }
 
     /// Where sign-in is: earlier steps are done, this one is current. The button does what's
@@ -184,13 +215,15 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
             steps[0].setText(title: "Turn on Hermes Sign In for your profile",
                              detail: "Once, in Safari › Settings › Profiles: choose the profile, then Extensions.")
             steps[1].setText(title: "Paste the sign-in link in that profile",
-                             detail: "Open a Safari window in the profile, paste the link in the address bar and sign in to Facebook.")
+                             detail: "Open a Safari window in the profile, paste the link in the address bar and sign in to \(service.siteName).")
         } else {
             steps[0].setText(title: "Turn on Hermes Sign In in Safari",
-                             detail: "Once, in Safari’s settings. Allow it on facebook.com when Safari asks.")
-            steps[1].setText(title: "Sign in to Facebook in Safari",
+                             detail: "Once, in Safari’s settings. Allow it on \(service.domain) when Safari asks.")
+            steps[1].setText(title: "Sign in to \(service.siteName) in Safari",
                              detail: "With your usual password and code. Hermes never sees them.")
         }
+        steps[2].setText(title: "Hermes continues by itself",
+                         detail: "The sign-in tab closes and your chats appear.")
         profileButton.title = usesOtherProfile ? "Don’t use another Safari profile" : "Use another Safari profile"
     }
 
@@ -204,19 +237,26 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
-        if !started { signIn() }
+        guard !started else { return }
+        // Opens Safari right away only if it's known where to sign in.
+        if canChooseService, Accounts.current?.service == nil {
+            showReady()
+        } else {
+            signIn()
+        }
     }
 
     @objc private func signIn() {
         cancelHandoff()
         started = true
         showStatus("")
+        Accounts.setService(service)
         // Another profile: nothing opens by itself, the user copies the link when ready.
         guard !usesOtherProfile else {
             show(step: 1)
             return
         }
-        guard let browser = NSWorkspace.shared.urlForApplication(toOpen: Self.loginURL),
+        guard let login = service.loginURL, let browser = NSWorkspace.shared.urlForApplication(toOpen: login),
               Bundle(url: browser)?.bundleIdentifier == "com.apple.Safari" else {
             showError("Signing in works with Safari as your default browser. Change it in System Settings › Desktop & Dock, then choose Try Again.")
             return
@@ -233,8 +273,9 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
             show(step: 2)
             do {
                 let pending = try beginHandoff()
-                showStatus("Finish signing in in Safari. If Safari asks, allow Hermes Sign In on Facebook.")
-                guard NSWorkspace.shared.open(signInURL(for: pending)) else { throw CocoaError(.fileReadUnknown) }
+                showStatus("Finish signing in in Safari. If Safari asks, allow Hermes Sign In on \(service.siteName).")
+                guard NSWorkspace.shared.open(try signInURL(for: pending)) else { throw CocoaError(.fileReadUnknown) }
+                CoreBridge.shared.log("Sign-in: opened \(service.siteName) in Safari")
                 try await receiveSession(for: pending)
             } catch {
                 if !Task.isCancelled { showError("Browser sign-in couldn’t finish. Please try again.") }
@@ -261,10 +302,12 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
                     }
                 }
             }
+            let link = try signInURL(for: pending).absoluteString
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(signInURL(for: pending).absoluteString, forType: .string)
+            NSPasteboard.general.setString(link, forType: .string)
+            CoreBridge.shared.log("Sign-in: copied the \(service.siteName) link")
             show(step: 2)
-            showStatus("Link copied. If nothing happens after you sign in, click the Hermes Sign In button in Safari’s toolbar and allow Facebook.")
+            showStatus("Link copied. If nothing happens after you sign in, click the Hermes Sign In button in Safari’s toolbar and allow \(service.siteName).")
             if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
                 NSWorkspace.shared.openApplication(at: safari, configuration: NSWorkspace.OpenConfiguration())
             }
@@ -283,27 +326,36 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
 
     private func beginHandoff() throws -> BrowserSignInHandoff.Request {
         guard let directory = BrowserSignInHandoff.folder else { throw CocoaError(.fileNoSuchFile) }
-        let pending = try BrowserSignInHandoff.begin(accountKey: Accounts.active, in: directory)
+        let pending = try BrowserSignInHandoff.begin(accountKey: Accounts.active, service: service, in: directory)
         request = pending
         return pending
     }
 
-    /// Facebook's login page, marked so the extension knows the tab is Hermes's sign-in.
-    private func signInURL(for request: BrowserSignInHandoff.Request) -> URL {
-        Self.loginURL.appending(queryItems: [URLQueryItem(name: "hermes_signin", value: request.id)])
+    /// The website's login page, marked so the extension knows the tab is Hermes's sign-in.
+    private func signInURL(for request: BrowserSignInHandoff.Request) throws -> URL {
+        guard let login = request.service.loginURL else { throw CocoaError(.fileReadUnknown) }
+        return login.appending(queryItems: [URLQueryItem(name: "hermes_signin", value: request.id)])
     }
 
     /// Waits for the extension to hand over the session, until the request expires.
     private func receiveSession(for pending: BrowserSignInHandoff.Request) async throws {
         guard let directory = BrowserSignInHandoff.folder else { throw CocoaError(.fileNoSuchFile) }
         let deadline = pending.createdAt.addingTimeInterval(BrowserSignInHandoff.lifetime)
+        var lastMissing: [String]?
         while !Task.isCancelled, Date() < deadline {
+            if let missing = BrowserSignInHandoff.missing(for: pending, in: directory), missing != lastMissing {
+                lastMissing = missing
+                let names = missing.joined(separator: ", ")
+                CoreBridge.shared.log("Sign-in: Safari's session lacks \(names)")
+                showStatus("Hermes sees the \(pending.service.siteName) tab, but it isn’t signed in yet (waiting for \(names)).")
+            }
             if let cookies = BrowserSignInHandoff.take(for: pending, in: directory) {
                 request = nil
+                CoreBridge.shared.log("Sign-in: received the session from Safari")
                 show(step: 3)
                 showStatus("Finishing sign-in…")
                 NSApp.activate()
-                onCookies(cookies)
+                onCookies(cookies, pending.service)
                 return
             }
             try await Task.sleep(for: .milliseconds(500))
@@ -341,7 +393,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
         }
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.contentViewController = SignInInfoViewController()
+        popover.contentViewController = SignInInfoViewController(service: service)
         popover.show(relativeTo: infoButton.bounds, of: infoButton, preferredEdge: .maxY)
         infoPopover = popover
     }
@@ -383,13 +435,11 @@ private final class SignInStepView: NSView {
     private let badge = NSView()
     private let badgeLabel = NSTextField(labelWithString: "")
     private let checkmark = NSImageView()
-    private let titleLabel: NSTextField
-    private let detailLabel: NSTextField
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
 
-    init(number: Int, title: String, detail: String) {
+    init(number: Int) {
         self.number = number
-        titleLabel = NSTextField(labelWithString: title)
-        detailLabel = NSTextField(wrappingLabelWithString: detail)
         super.init(frame: .zero)
         badge.wantsLayer = true
         badge.layer?.cornerRadius = 14
@@ -474,14 +524,27 @@ private final class SignInStepView: NSView {
 
 // MARK: - Header
 
+private extension MessagingService {
+    /// The sign-in header's gradient: the app icon's blue, or Instagram's purple to orange.
+    var headerColors: [NSColor] {
+        switch self {
+        case .messenger: [NSColor(srgbRed: 0.04, green: 0.44, blue: 1, alpha: 1), NSColor(srgbRed: 0.33, green: 0.36, blue: 0.98, alpha: 1)]
+        case .instagram: [NSColor(srgbRed: 0.51, green: 0.2, blue: 0.78, alpha: 1), NSColor(srgbRed: 0.85, green: 0.3, blue: 0.25, alpha: 1)]
+        }
+    }
+}
+
 /// A diagonal two-color gradient.
 private final class GradientView: NSView {
     private let gradient = CAGradientLayer()
 
-    init(colors: [NSColor]) {
+    var colors: [NSColor] = [] {
+        didSet { gradient.colors = colors.map(\.cgColor) }
+    }
+
+    init() {
         super.init(frame: .zero)
         wantsLayer = true
-        gradient.colors = colors.map(\.cgColor)
         gradient.startPoint = CGPoint(x: 0, y: 1)
         gradient.endPoint = CGPoint(x: 1, y: 0)
         layer?.addSublayer(gradient)
@@ -503,16 +566,25 @@ private final class GradientView: NSView {
 
 /// What the Safari extension does and what happens to your data, for "How does this work?".
 private final class SignInInfoViewController: NSViewController {
-    private static let sections: [(symbol: String, title: String, text: String)] = [
-        ("key", "Your password goes only to Facebook",
-         "Hermes has no password field. You sign in on facebook.com in Safari, as you always do, so your password and two-factor codes are only ever typed into Facebook."),
-        ("puzzlepiece.extension", "What the Safari extension does",
-         "Hermes Sign In works only on facebook.com, and only during a sign-in you start in Hermes. It reads none of the pages you visit or what you type. Once you’re signed in, it hands Facebook’s sign-in cookies to Hermes and closes the sign-in tab. An unfinished sign-in expires after 10 minutes."),
-        ("lock.shield", "Your data stays on this Mac",
-         "The cookies go to Hermes through a folder on this Mac that only the two of them share, never over the internet. Hermes has no servers of its own and no analytics. Your session, messages and encryption keys stay on this Mac and go only to Meta, as with Messenger itself."),
-        ("switch.2", "You stay in control",
-         "Once you’re signed in, you can turn the extension off in Safari › Settings › Extensions. It’s only needed to sign in again. Signing out of Hermes deletes the session from this Mac."),
-    ]
+    private let sections: [(symbol: String, title: String, text: String)]
+
+    init(service: MessagingService) {
+        let site = service.siteName
+        sections = [
+            ("key", "Your password goes only to \(site)",
+             "Hermes has no password field. You sign in on \(service.domain) in Safari, as you always do, so your password and two-factor codes are only ever typed into \(site)."),
+            ("puzzlepiece.extension", "What the Safari extension does",
+             "Hermes Sign In works only on facebook.com and instagram.com, and only during a sign-in you start in Hermes. It reads none of the pages you visit or what you type. Once you’re signed in, it hands \(site)’s sign-in cookies to Hermes and closes the sign-in tab. An unfinished sign-in expires after 10 minutes."),
+            ("lock.shield", "Your data stays on this Mac",
+             "The cookies go to Hermes through a folder on this Mac that only the two of them share, never over the internet. Hermes has no servers of its own and no analytics. Your session, messages and encryption keys stay on this Mac and go only to Meta, as with \(service.name) itself."),
+            ("switch.2", "You stay in control",
+             "Once you’re signed in, you can turn the extension off in Safari › Settings › Extensions. It’s only needed to sign in again. Signing out of Hermes deletes the session from this Mac."),
+        ]
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
         let stack = NSStackView()
@@ -523,7 +595,7 @@ private final class SignInInfoViewController: NSViewController {
         let heading = NSTextField(labelWithString: "How signing in works")
         heading.font = .systemFont(ofSize: 15, weight: .bold)
         stack.addArrangedSubview(heading)
-        for section in Self.sections {
+        for section in sections {
             stack.addArrangedSubview(row(section))
         }
         let source = NSButton(title: "Hermes is open source: read the code on GitHub", target: self, action: #selector(openSource))

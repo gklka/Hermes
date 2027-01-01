@@ -32,6 +32,8 @@ struct Participant: Codable, Hashable {
     /// (Prefer Nicknames); nil otherwise. Shown as the hover tooltip.
     var realName: String?
     var avatarURL: String?
+    /// Their Instagram username; nil on Messenger.
+    var username: String?
     /// Last message timestamp (ms) this participant has read.
     var readWatermark: Int64?
     /// What Messenger's people search says about someone ("Friends", a mutual friend).
@@ -78,6 +80,9 @@ struct Conversation: Codable, Identifiable, Hashable {
     var lastActivityDate: Date { Date(timeIntervalSince1970: TimeInterval(lastActivity) / 1000) }
 
     var isRequest: Bool { requestList != nil }
+
+    /// The other person's Instagram username, in a 1:1 chat (whose ID is theirs).
+    var otherUsername: String? { participants.first { $0.id == id }?.username }
 }
 
 /// What a chat's Messenger theme shows besides the outgoing bubbles, per appearance.
@@ -276,6 +281,12 @@ struct Account: Codable, Hashable {
     let id: String
     let name: String
     var avatarURL: String?
+    /// The network it's on; nil for Messenger.
+    var service: MessagingService?
+    /// The Instagram username.
+    var username: String?
+    /// Who the session cookies name, when that isn't `id` (Instagram).
+    var sessionUserID: String?
 }
 
 enum ConnectionState: String, Codable {

@@ -7,6 +7,7 @@ nonisolated enum BrowserSignInHandoff {
     struct Request: Codable, Equatable, Sendable {
         let id: String
         let accountKey: String
+        let service: MessagingService
         let createdAt: Date
     }
     private struct Result: Codable {
@@ -16,10 +17,10 @@ nonisolated enum BrowserSignInHandoff {
     static let lifetime: TimeInterval = 10 * 60
     static var folder: URL? { ShareHandoff.container?.appendingPathComponent("BrowserSignIn", isDirectory: true) }
 
-    static func begin(accountKey: String, in directory: URL, now: Date = Date()) throws -> Request {
+    static func begin(accountKey: String, service: MessagingService, in directory: URL, now: Date = Date()) throws -> Request {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-        let request = Request(id: UUID().uuidString, accountKey: accountKey, createdAt: now)
+        let request = Request(id: UUID().uuidString, accountKey: accountKey, service: service, createdAt: now)
         try write(request, to: directory.appendingPathComponent("request.json"))
         try? FileManager.default.removeItem(at: directory.appendingPathComponent("result.json"))
         return request
@@ -36,7 +37,7 @@ nonisolated enum BrowserSignInHandoff {
 
     static func complete(id: String, cookies: [String: String], in directory: URL, now: Date = Date()) throws -> Bool {
         guard let request = pending(in: directory, now: now), request.id == id,
-              valid(cookies) else { return false }
+              valid(cookies, for: request.service) else { return false }
         try write(Result(request: request, cookies: cookies), to: directory.appendingPathComponent("result.json"))
         return true
     }
@@ -45,21 +46,47 @@ nonisolated enum BrowserSignInHandoff {
         guard pending(in: directory, now: now) == request,
               let data = try? Data(contentsOf: directory.appendingPathComponent("result.json")),
               let result = try? JSONDecoder().decode(Result.self, from: data),
-              result.request == request, valid(result.cookies) else { return nil }
+              result.request == request, valid(result.cookies, for: request.service) else { return nil }
         cancel(request, in: directory)
         return result.cookies
+    }
+
+    /// What the browser's session still lacks: the names of cookies, never their values.
+    private struct Waiting: Codable, Equatable {
+        let id: String
+        let missing: [String]
+    }
+
+    static func reportMissing(_ names: [String], id: String, in directory: URL) {
+        guard let request = pending(in: directory), request.id == id else { return }
+        let needed = [request.service.userCookie] + request.service.sessionCookies
+        let waiting = Waiting(id: id, missing: needed.filter(names.contains))
+        // Reported every second: written only when it changes.
+        guard waiting != readWaiting(in: directory) else { return }
+        try? write(waiting, to: directory.appendingPathComponent("waiting.json"))
+    }
+
+    /// The cookies the sign-in tab lacks, or nil if the browser hasn't looked for them yet.
+    static func missing(for request: Request, in directory: URL) -> [String]? {
+        readWaiting(in: directory).flatMap { $0.id == request.id ? $0.missing : nil }
+    }
+
+    private static func readWaiting(in directory: URL) -> Waiting? {
+        (try? Data(contentsOf: directory.appendingPathComponent("waiting.json")))
+            .flatMap { try? JSONDecoder().decode(Waiting.self, from: $0) }
     }
 
     static func cancel(_ request: Request, in directory: URL) {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent("request.json")),
               let current = try? JSONDecoder().decode(Request.self, from: data), current.id == request.id else { return }
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent("request.json"))
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent("result.json"))
+        for file in ["request.json", "result.json", "waiting.json"] {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(file))
+        }
     }
 
-    private static func valid(_ cookies: [String: String]) -> Bool {
-        guard let user = cookies["c_user"], !user.isEmpty, user.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let session = cookies["xs"], !session.isEmpty, cookies.count <= 128,
+    private static func valid(_ cookies: [String: String], for service: MessagingService) -> Bool {
+        guard let user = cookies[service.userCookie], !user.isEmpty, user.allSatisfy({ $0.isASCII && $0.isNumber }),
+              service.sessionCookies.allSatisfy({ cookies[$0]?.isEmpty == false }), cookies.count <= 128,
               cookies.reduce(0, { $0 + $1.key.utf8.count + $1.value.utf8.count }) <= 131_072 else { return false }
         return cookies.allSatisfy { !$0.key.isEmpty && !$0.key.contains(where: { $0.isNewline }) && !$0.value.contains(where: { $0.isNewline }) }
     }

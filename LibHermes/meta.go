@@ -23,36 +23,44 @@ func id64(v int64) string { return strconv.FormatInt(v, 10) }
 // MARK: - Hybrid (E2EE) thread mapping
 
 // Some threads exist under a Facebook thread key and a WhatsApp-style JID. Everything is
-// stored under the JID once a mapping is known.
-var (
-	threadMapLock sync.Mutex
-	threadMap     = map[int64]string{}
-)
+// stored under the JID once a mapping is known. Cached per engine, as several can run at once.
+type threadMappings struct {
+	lock sync.Mutex
+	ids  map[int64]string
+}
+
+// set caches a mapping; the lock is held.
+func (m *threadMappings) set(fbKey int64, id string) {
+	if m.ids == nil {
+		m.ids = map[int64]string{}
+	}
+	m.ids[fbKey] = id
+}
 
 func (c *Core) setThreadMapping(fbKey int64, jidUser int64) {
-	threadMapLock.Lock()
-	threadMap[fbKey] = id64(jidUser)
-	threadMapLock.Unlock()
+	c.threadMap.lock.Lock()
+	c.threadMap.set(fbKey, id64(jidUser))
+	c.threadMap.lock.Unlock()
 	c.store.Set(kvThreadMap+id64(fbKey), id64(jidUser))
 }
 
 // forgetThreadMappings drops the cached mappings (at logout: they belong to the account).
-func forgetThreadMappings() {
-	threadMapLock.Lock()
-	threadMap = map[int64]string{}
-	threadMapLock.Unlock()
+func (c *Core) forgetThreadMappings() {
+	c.threadMap.lock.Lock()
+	c.threadMap.ids = nil
+	c.threadMap.lock.Unlock()
 }
 
 // threadID is the ID a Facebook thread key is stored under.
 func (c *Core) threadID(fbKey int64) string {
-	threadMapLock.Lock()
-	defer threadMapLock.Unlock()
-	if id, ok := threadMap[fbKey]; ok {
+	c.threadMap.lock.Lock()
+	defer c.threadMap.lock.Unlock()
+	if id, ok := c.threadMap.ids[fbKey]; ok {
 		return id
 	}
 	key := id64(fbKey)
 	if id := c.store.Get(kvThreadMap + key); id != "" {
-		threadMap[fbKey] = id
+		c.threadMap.set(fbKey, id)
 		return id
 	}
 	return key

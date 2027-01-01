@@ -30,7 +30,11 @@ final class EncryptedHistoryImporter {
         var paused = false
         var userPaused: Bool? = false
     }
-    private static let savedKey = Accounts.defaultsKey("NativeHistoryQueue")
+    /// The Messenger account's settings and connection, which may not be the active account.
+    private static let accountKey = Accounts.messengerKey
+    private static func defaultsKey(_ key: String) -> String { Accounts.defaultsKey(key, for: accountKey) }
+    private var isConnected: Bool { ChatStore.shared.connectionState(of: Self.accountKey) == .connected }
+    private static let savedKey = defaultsKey("NativeHistoryQueue")
     private var queue: [Job] = []
     private var current: Job?
     private var worker: Task<Void, Never>?
@@ -59,11 +63,11 @@ final class EncryptedHistoryImporter {
             struct LegacyJob: Decodable { let threadID: String; let mode: String? }
             struct Pending: Decodable { let jobs: [LegacyJob] }
             struct Bulk: Decodable { let jobs: [LegacyJob]; let pausedByUser: Bool? }
-            if let data = UserDefaults.standard.data(forKey: Accounts.defaultsKey("WebHistoryImporterPending")),
+            if let data = UserDefaults.standard.data(forKey: Self.defaultsKey("WebHistoryImporterPending")),
                let legacy = try? JSONDecoder().decode(Pending.self, from: data) {
                 queue = legacy.jobs.map { Job(threadID: $0.threadID, mode: $0.mode == "earlier" ? .earlier : .latest) }
             }
-            if let data = UserDefaults.standard.data(forKey: Accounts.defaultsKey("WebHistoryBulkCache")),
+            if let data = UserDefaults.standard.data(forKey: Self.defaultsKey("WebHistoryBulkCache")),
                let bulk = try? JSONDecoder().decode(Bulk.self, from: data) {
                 queue += bulk.jobs.map { Job(threadID: $0.threadID, mode: .all) }
                 userPaused = bulk.pausedByUser ?? false
@@ -76,20 +80,20 @@ final class EncryptedHistoryImporter {
         if let data = try? JSONEncoder().encode(Saved(queue: queue, paused: paused, userPaused: userPaused)) {
             UserDefaults.standard.set(data, forKey: Self.savedKey)
             for key in ["WebHistoryImporterPending", "WebHistoryBulkCache"] {
-                UserDefaults.standard.removeObject(forKey: Accounts.defaultsKey(key))
+                UserDefaults.standard.removeObject(forKey: Self.defaultsKey(key))
             }
         }
     }
 
     /// Set by Hermes 1.1.2 and earlier once the encrypted chats were restored with the PIN in
     /// their hidden web view. LibHermes restores them itself, so the PIN is asked for once more.
-    private static let webViewRestoredKey = Accounts.defaultsKey("WebRestoredAt")
+    private static let webViewRestoredKey = defaultsKey("WebRestoredAt")
 
     /// After updating from a version that restored the encrypted chats in its web view: asks
     /// for the PIN once, explaining why, unless the native history is already unlocked.
     private func askForPINAfterWebView() {
         guard UserDefaults.standard.object(forKey: Self.webViewRestoredKey) != nil,
-              ChatStore.shared.connectionState == .connected, statusKnown else { return }
+              isConnected, statusKnown else { return }
         UserDefaults.standard.removeObject(forKey: Self.webViewRestoredKey)
         guard isRestoreNeeded, !ready else { return }
         showRestore(preferredThreadID: nil, reason: "Hermes now restores your encrypted chats itself, without Messenger’s web page. Enter your six-digit Messenger PIN once more to keep their history loading.")
@@ -144,7 +148,7 @@ final class EncryptedHistoryImporter {
         Task {
             await refreshStatus()
             askForPINAfterWebView()
-            if ChatStore.shared.connectionState == .connected, !userPaused { paused = false }
+            if isConnected, !userPaused { paused = false }
             if refreshPreviews, ready {
                 // Inbox metadata has no plaintext preview for encrypted chats.
                 // Hydrate the visible recent chats from the native backup queue.
@@ -267,7 +271,7 @@ final class EncryptedHistoryImporter {
         runQueue()
     }
     private func runQueue() {
-        guard ready, worker == nil, !queue.isEmpty, !paused, ChatStore.shared.connectionState == .connected else { return }
+        guard ready, worker == nil, !queue.isEmpty, !paused, isConnected else { return }
         let run = generation
         worker = Task {
             while !Task.isCancelled, generation == run, !queue.isEmpty, !paused {

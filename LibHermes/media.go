@@ -66,6 +66,15 @@ func (c *Core) downloadMedia(ctx context.Context, messageID, attachmentID string
 		}
 	case att.URL != "" && att.Kind != kindLink:
 		data, err = httpGet(ctx, att.URL)
+		if err != nil && c.isInstagram() {
+			// The link has probably expired.
+			if fresh, refreshErr := c.refreshInstagramAttachment(ctx, m, attachmentID); refreshErr == nil {
+				att = fresh
+				data, err = httpGet(ctx, att.URL)
+			} else {
+				c.log.Debug().Err(refreshErr).Str("message_id", messageID).Msg("Couldn't refresh an Instagram attachment")
+			}
+		}
 	default:
 		return "", errors.New("attachment has no downloadable media")
 	}

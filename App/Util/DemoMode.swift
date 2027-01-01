@@ -105,7 +105,7 @@ final class DemoCore {
     func emit(_ name: String, _ payload: some Encodable) {
         let body = (try? encoder.encode(payload)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         let envelope = Foundation.Data("{\"type\":\"event\",\"event\":\"\(name)\",\"data\":\(body)}".utf8)
-        CoreBridge.shared.onEvent?(name, envelope)
+        CoreBridge.shared.onEvent?(Accounts.active, name, envelope)
     }
 
     func message(_ id: String) -> ChatMessage? {
@@ -288,7 +288,7 @@ final class DemoDirector {
         case "signin":
             // signin <step> [info]: the sign-in window at that step (it doesn't open Safari),
             // with How does this work? open.
-            let controller = LoginWindowController { _ in }
+            let controller = LoginWindowController { _, _ in }
             login = controller
             controller.show(step: Int(parts.first ?? "") ?? 1)
             controller.window?.center()

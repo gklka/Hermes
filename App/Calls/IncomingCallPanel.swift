@@ -65,7 +65,7 @@ final class IncomingCallPanel: NSPanel {
         let avatar: NSView
         if let conversation {
             let view = ConversationAvatarView()
-            view.configure(conversation, selfID: ChatStore.shared.account?.id)
+            view.configure(conversation, selfID: ChatStore.shared.selfID(in: conversation.id))
             avatar = view
         } else {
             let view = AvatarView()

@@ -29,7 +29,12 @@ enum MainMenu {
         fileMenu.addItem(withTitle: "Restore Encrypted Chats…", action: #selector(AppDelegate.showEncryptedRestore(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Restore All Older Chats…", action: #selector(AppDelegate.restoreAllOlderChats(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: "Add Account…", action: #selector(AppDelegate.addAccount(_:)), keyEquivalent: "")
+        let addAccountMenu = NSMenu()
+        for service in MessagingService.allCases {
+            addAccountMenu.addItem(withTitle: "\(service.name)…", action: #selector(AppDelegate.addAccount(_:)), keyEquivalent: "")
+                .representedObject = service.rawValue
+        }
+        fileMenu.addItem(withTitle: "Add Account", action: nil, keyEquivalent: "").submenu = addAccountMenu
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         main.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = fileMenu

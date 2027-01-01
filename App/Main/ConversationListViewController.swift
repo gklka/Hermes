@@ -129,7 +129,12 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
         searchField.placeholderString = "Search"
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
-        searchField.controlSize = .large
+        // As tall as Messages' (36 points, from macOS 26).
+        if #available(macOS 26.0, *) {
+            searchField.controlSize = .extraLarge
+        } else {
+            searchField.controlSize = .large
+        }
         searchField.translatesAutoresizingMaskIntoConstraints = false
         requestsHeader.translatesAutoresizingMaskIntoConstraints = false
         let container = NSView()
@@ -460,7 +465,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
 
     @objc private func viewProfile(_ sender: NSMenuItem) {
         guard let conversation = sender.representedObject as? Conversation,
-              let url = Facebook.profileURL(of: conversation.id) else { return }
+              let url = store.service(of: conversation.id).profileURL(of: conversation.id, username: conversation.otherUsername) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -480,7 +485,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     @objc private func addToContacts(_ sender: NSMenuItem) {
         guard let conversation = sender.representedObject as? Conversation else { return }
         ContactCards.shared.addContact(userID: conversation.id, name: conversation.realName ?? conversation.name,
-                                       avatarURL: conversation.avatarURL, in: view.window)
+                                       username: conversation.otherUsername, avatarURL: conversation.avatarURL, in: view.window)
     }
 
     private func showCard(_ identifier: String, for conversation: Conversation) {
@@ -493,7 +498,7 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
     @objc private func block(_ sender: NSMenuItem) {
         guard let conversation = sender.representedObject as? Conversation else { return }
         confirm("Block \(conversation.name)?",
-                info: "They won't be able to message or call you on Messenger.", button: "Block") { [store] in
+                info: "They won't be able to message or call you on \(store.service(of: conversation.id).name).", button: "Block") { [store] in
             try await store.block(userID: conversation.id)
         }
     }
@@ -597,7 +602,9 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
         }()
         let conversation = rows[index]
         cell.configure(conversation, isUnread: store.isUnread(conversation),
-                       isTyping: !(store.typing[conversation.id]?.isEmpty ?? true), selfID: store.account?.id)
+                       isTyping: !(store.typing[conversation.id]?.isEmpty ?? true),
+                       selfID: store.selfID(in: conversation.id),
+                       service: store.showsServices ? store.service(of: conversation.id) : nil)
         return cell
     }
 
@@ -615,9 +622,39 @@ final class ConversationListViewController: NSViewController, NSTableViewDataSou
 }
 
 /// Keeps the selected chat in the accent color (like Messages) even while focus is in the
-/// compose field, instead of turning gray.
+/// compose field, instead of turning gray. A line under it, from where the text starts, divides it
+/// from the next chat; not around the selected one, also like Messages.
 final class ConversationRowView: NSTableRowView {
     private var observers: [NSObjectProtocol] = []
+    private let divider = NSBox()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        divider.boxType = .separator
+        addSubview(divider)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isSelected: Bool {
+        didSet { updateDivider() }
+    }
+
+    override var isNextRowSelected: Bool {
+        didSet { updateDivider() }
+    }
+
+    private func updateDivider() {
+        divider.isHidden = isSelected || isNextRowSelected
+    }
+
+    override func layout() {
+        super.layout()
+        guard let cell = subviews.first(where: { $0 is ConversationCellView }) else { return }
+        let x = cell.frame.minX + ConversationCellView.textLeading
+        divider.frame = NSRect(x: x, y: bounds.maxY - 1, width: max(0, cell.frame.maxX - ConversationCellView.textTrailing - x), height: 1)
+    }
 
     /// The table sets this as focus moves; follow the window's key state instead.
     override var isEmphasized: Bool {
@@ -642,7 +679,57 @@ final class ConversationRowView: NSTableRowView {
     }
 }
 
+/// Which network a chat is on: a small circle in its color with its symbol, on the chat's picture.
+private final class ServiceBadgeView: NSView {
+    static let size: CGFloat = 17
+    private let icon = NSImageView()
+
+    var service: MessagingService? {
+        didSet {
+            isHidden = service == nil
+            guard let service, service != oldValue else { return }
+            icon.image = NSImage(systemSymbolName: service == .messenger ? "bolt.fill" : "camera.fill", accessibilityDescription: service.name)
+            toolTip = service.name
+            needsDisplay = true
+        }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        isHidden = true
+        icon.contentTintColor = .white
+        icon.symbolConfiguration = .init(pointSize: 8, weight: .bold)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(icon)
+        NSLayoutConstraint.activate([
+            icon.centerXAnchor.constraint(equalTo: centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            widthAnchor.constraint(equalToConstant: Self.size),
+            heightAnchor.constraint(equalToConstant: Self.size),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let service else { return }
+        // A ring sets it apart from the picture.
+        NSColor.windowBackgroundColor.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        let colors: [NSColor] = service == .messenger ? [.systemBlue, .systemIndigo] : [.systemPurple, .systemOrange]
+        NSGradient(colors: colors)?.draw(in: NSBezierPath(ovalIn: bounds.insetBy(dx: 1.5, dy: 1.5)), angle: 45)
+    }
+}
+
 final class ConversationCellView: NSTableCellView {
+    private static let avatarLeading: CGFloat = 10
+    private static let avatarSize: CGFloat = 42
+    /// Where the texts start and end (from the trailing edge), also the divider's ends.
+    static let textLeading = avatarLeading + avatarSize + 10
+    static let textTrailing: CGFloat = 4
+
+    private let badge = ServiceBadgeView()
     private let avatar = ConversationAvatarView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let dateLabel = NSTextField(labelWithString: "")
@@ -682,31 +769,34 @@ final class ConversationCellView: NSTableCellView {
         mutedIcon.contentTintColor = .tertiaryLabelColor
         mutedIcon.symbolConfiguration = .init(pointSize: 10, weight: .regular)
 
-        for view in [avatar, nameLabel, dateLabel, snippetLabel, unreadDot, mutedIcon] as [NSView] {
+        for view in [avatar, badge, nameLabel, dateLabel, snippetLabel, unreadDot, mutedIcon] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            unreadDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            // In the margin left of the picture, as in Messages.
+            unreadDot.trailingAnchor.constraint(equalTo: avatar.leadingAnchor, constant: -4),
             unreadDot.centerYAnchor.constraint(equalTo: centerYAnchor),
             unreadDot.widthAnchor.constraint(equalToConstant: 10),
             unreadDot.heightAnchor.constraint(equalToConstant: 10),
 
-            avatar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            avatar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.avatarLeading),
             avatar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            avatar.widthAnchor.constraint(equalToConstant: 42),
-            avatar.heightAnchor.constraint(equalToConstant: 42),
+            avatar.widthAnchor.constraint(equalToConstant: Self.avatarSize),
+            avatar.heightAnchor.constraint(equalToConstant: Self.avatarSize),
+            badge.trailingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 3),
+            badge.bottomAnchor.constraint(equalTo: avatar.bottomAnchor, constant: 2),
 
-            nameLabel.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 10),
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.textLeading),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             mutedLeading,
             mutedIcon.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
             dateLabel.leadingAnchor.constraint(greaterThanOrEqualTo: mutedIcon.trailingAnchor, constant: 6),
-            dateLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            dateLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.textTrailing),
             dateLabel.firstBaselineAnchor.constraint(equalTo: nameLabel.firstBaselineAnchor),
 
             snippetLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            snippetLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            snippetLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.textTrailing),
             snippetLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 2),
         ])
     }
@@ -715,13 +805,14 @@ final class ConversationCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
-        // A wrapping label only wraps to its preferred width; it's the space right of the avatar
-        // (16 + 42 + 10 leading, 10 trailing).
-        snippetLabel.preferredMaxLayoutWidth = max(0, bounds.width - 78)
+        // A wrapping label only wraps to its preferred width; it's the space right of the avatar.
+        snippetLabel.preferredMaxLayoutWidth = max(0, bounds.width - Self.textLeading - Self.textTrailing)
         super.layout()
     }
 
-    func configure(_ conversation: Conversation, isUnread: Bool, isTyping: Bool, selfID: String?) {
+    /// `service`: the network to show on the picture, when the list has chats of both.
+    func configure(_ conversation: Conversation, isUnread: Bool, isTyping: Bool, selfID: String?, service: MessagingService?) {
+        badge.service = service
         nameLabel.stringValue = conversation.name
         // Long names (groups listing their members) are cut off; hovering shows them whole.
         nameLabel.toolTip = conversation.realName ?? conversation.name
