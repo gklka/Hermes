@@ -24,6 +24,29 @@ browser.webNavigation.onBeforeNavigate.addListener(details => {
   if (request) bind(details.tabId, request, true).catch(() => {});
 }, {url: [{hostEquals: "facebook.com"}, {hostSuffix: ".facebook.com"}]});
 
+// Facebook's cookies in the tab's own store: each Safari profile has a separate one.
+async function facebookCookies(tab) {
+  const stores = await browser.cookies.getAllCookieStores().catch(() => []);
+  const store = stores.find(store => store.tabIds?.includes(tab.id));
+  const query = {url: "https://www.facebook.com/"};
+  if (store) query.storeId = store.id;
+  const cookies = {};
+  for (const cookie of await browser.cookies.getAll(query)) {
+    const domain = cookie.domain.replace(/^\./, "");
+    if (domain === "facebook.com" || domain.endsWith(".facebook.com")) cookies[cookie.name] = cookie.value;
+  }
+  return cookies;
+}
+
+// Keeps watching the tab; logs why (only the reason's name), once per reason.
+async function wait(key, binding, reason) {
+  if (binding.reason !== reason) {
+    await browser.storage.local.set({[key]: {...binding, reason}});
+    await native({operation: "waiting", reason}).catch(() => {});
+  }
+  return true;
+}
+
 async function check(tab) {
   const url = facebookURL(tab?.url);
   if (!url || tab.id == null) return false;
@@ -32,21 +55,28 @@ async function check(tab) {
   if (!binding) return false;
   const pending = await native({operation: "authorize", request: binding.request});
   if (!pending?.allowed) { await browser.storage.local.remove(key); return false; }
-  if (/\/(login|checkpoint|two_step_verification|recover|confirmemail|auth_platform)(\/|\.|$)/.test(url.pathname)) return true;
-  const values = await browser.cookies.getAll({url: "https://www.facebook.com/"});
-  const cookies = {};
-  for (const cookie of values) {
-    const domain = cookie.domain.replace(/^\./, "");
-    if (domain === "facebook.com" || domain.endsWith(".facebook.com")) cookies[cookie.name] = cookie.value;
+  if (/\/(checkpoint|two_step_verification|recover|confirmemail|auth_platform)(\/|\.|$)/.test(url.pathname)) return wait(key, binding, "verification");
+  const cookies = await facebookCookies(tab);
+  const signedIn = cookies.c_user && cookies.xs;
+  if (/\/login(\/|\.|$)/.test(url.pathname)) {
+    if (!signedIn) return wait(key, binding, "login-page");
+    // Already signed in, but Facebook can stay on the login page. Its home page tells whether
+    // the session still works: if not, it leads back here. Tried once.
+    if (!binding.triedHome) {
+      await browser.storage.local.set({[key]: {...binding, triedHome: true}});
+      await browser.tabs.update(tab.id, {url: "https://www.facebook.com/"});
+      return true;
+    }
+    return wait(key, binding, "login-page-with-session");
   }
-  if (!cookies.c_user || !cookies.xs) return true;
+  if (!signedIn) return wait(key, binding, "no-session");
   const delivered = await native({operation: "complete", request: binding.request, cookies});
   if (delivered?.allowed) {
     await browser.storage.local.remove(key);
     if (binding.owned) await browser.tabs.remove(tab.id);
     return false;
   }
-  return true;
+  return wait(key, binding, "not-accepted");
 }
 
 // The popup's explicit grant also supports a sign-in tab opened before site access was granted.

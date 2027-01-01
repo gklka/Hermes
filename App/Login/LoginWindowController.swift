@@ -11,11 +11,11 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let actionButton = NSButton(title: "Sign In", target: nil, action: nil)
     private let infoButton = NSButton(title: "How does this work?", target: nil, action: nil)
+    private let profileButton = NSButton(title: "", target: nil, action: nil)
+    /// The first two steps' texts are set in `updateSteps`.
     private let steps = [
-        SignInStepView(number: 1, title: "Turn on Hermes Sign In in Safari",
-                       detail: "Once, in Safari’s settings. Allow it on facebook.com when Safari asks."),
-        SignInStepView(number: 2, title: "Sign in to Facebook in Safari",
-                       detail: "With your usual password and code. Hermes never sees them."),
+        SignInStepView(number: 1, title: "", detail: ""),
+        SignInStepView(number: 2, title: "", detail: ""),
         SignInStepView(number: 3, title: "Hermes continues by itself",
                        detail: "The sign-in tab closes and your chats appear."),
     ]
@@ -24,11 +24,19 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
     private var request: BrowserSignInHandoff.Request?
     private var started = false
     private var extensionID: String { (Bundle.main.bundleIdentifier ?? "") + ".SafariSignIn" }
+    private static let loginURL = URL(string: "https://www.facebook.com/login/")!
+
+    /// Whether to sign in with a Safari profile other than the one links open in. Remembered, so
+    /// signing in again or adding an account doesn't open Facebook in the wrong profile.
+    private var usesOtherProfile: Bool {
+        get { UserDefaults.standard.bool(forKey: "SignInWithOtherSafariProfile") }
+        set { UserDefaults.standard.set(newValue, forKey: "SignInWithOtherSafariProfile") }
+    }
 
     init(onCookies: @escaping ([String: String]) -> Void) {
         self.onCookies = onCookies
         // Tall enough for a two-line status under the steps.
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 540),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 575),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Sign In to Messenger"
         window.titleVisibility = .hidden
@@ -37,6 +45,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
+        updateSteps()
         window.contentView = makeContent()
         show(step: 1)
     }
@@ -82,20 +91,28 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.isHidden = true
 
-        infoButton.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
-        infoButton.imagePosition = .imageLeading
-        infoButton.isBordered = false
-        infoButton.contentTintColor = .linkColor
-        infoButton.font = .systemFont(ofSize: 13)
-        infoButton.target = self
-        infoButton.action = #selector(showInfo)
+        for (button, symbol, action) in [(infoButton, "info.circle", #selector(showInfo)),
+                                         (profileButton, "person.crop.circle", #selector(toggleProfileMode))] {
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.isBordered = false
+            button.contentTintColor = .linkColor
+            button.font = .systemFont(ofSize: 13)
+            button.target = self
+            button.action = action
+        }
+        let links = NSStackView(views: [profileButton, infoButton])
+        links.orientation = .vertical
+        links.alignment = .leading
+        links.spacing = 8
 
         actionButton.bezelStyle = .push
         actionButton.controlSize = .large
         actionButton.keyEquivalent = "\r"
         actionButton.target = self
-        let buttons = NSStackView(views: [infoButton, NSView(), actionButton])
+        let buttons = NSStackView(views: [links, NSView(), actionButton])
         buttons.distribution = .fill
+        buttons.alignment = .bottom
 
         for view in [header, headerStack, stepStack, statusLabel, buttons] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -142,7 +159,12 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
         for (index, view) in steps.enumerated() {
             view.state = index + 1 < step ? .done : (index + 1 == step ? .current : .upcoming)
         }
+        profileButton.isHidden = step == 3
         switch step {
+        case 1 where usesOtherProfile, 2 where usesOtherProfile:
+            actionButton.title = step == 1 ? "Copy Sign-In Link" : "Copy Link Again"
+            actionButton.action = #selector(copySignInLink)
+            actionButton.isEnabled = true
         case 1:
             actionButton.title = "Turn On in Safari…"
             actionButton.action = #selector(enableHelper)
@@ -154,6 +176,22 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
         default:
             actionButton.isEnabled = false
         }
+    }
+
+    /// The steps' texts, for the usual way or for another Safari profile.
+    private func updateSteps() {
+        if usesOtherProfile {
+            steps[0].setText(title: "Turn on Hermes Sign In for your profile",
+                             detail: "Once, in Safari › Settings › Profiles: choose the profile, then Extensions.")
+            steps[1].setText(title: "Paste the sign-in link in that profile",
+                             detail: "Open a Safari window in the profile, paste the link in the address bar and sign in to Facebook.")
+        } else {
+            steps[0].setText(title: "Turn on Hermes Sign In in Safari",
+                             detail: "Once, in Safari’s settings. Allow it on facebook.com when Safari asks.")
+            steps[1].setText(title: "Sign in to Facebook in Safari",
+                             detail: "With your usual password and code. Hermes never sees them.")
+        }
+        profileButton.title = usesOtherProfile ? "Don’t use another Safari profile" : "Use another Safari profile"
     }
 
     private func showStatus(_ text: String, error: Bool = false) {
@@ -173,14 +211,14 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
         cancelHandoff()
         started = true
         showStatus("")
-        guard let login = URL(string: "https://www.facebook.com/login/") else { return }
-        guard let browser = NSWorkspace.shared.urlForApplication(toOpen: login),
-              Bundle(url: browser)?.bundleIdentifier == "com.apple.Safari" else {
-            showError("Signing in works with Safari as your default browser. Change it in System Settings › Desktop & Dock, then choose Try Again.")
+        // Another profile: nothing opens by itself, the user copies the link when ready.
+        guard !usesOtherProfile else {
+            show(step: 1)
             return
         }
-        guard let directory = BrowserSignInHandoff.folder else {
-            showError("Hermes couldn’t start browser sign-in. Please reopen Hermes and try again.")
+        guard let browser = NSWorkspace.shared.urlForApplication(toOpen: Self.loginURL),
+              Bundle(url: browser)?.bundleIdentifier == "com.apple.Safari" else {
+            showError("Signing in works with Safari as your default browser. Change it in System Settings › Desktop & Dock, then choose Try Again.")
             return
         }
         task = Task { [weak self] in
@@ -194,30 +232,83 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
             guard !Task.isCancelled else { return }
             show(step: 2)
             do {
-                let pending = try BrowserSignInHandoff.begin(accountKey: Accounts.active, in: directory)
-                request = pending
-                guard var components = URLComponents(url: login, resolvingAgainstBaseURL: false) else { throw CocoaError(.fileReadUnknown) }
-                components.queryItems = [URLQueryItem(name: "hermes_signin", value: pending.id)]
-                guard let url = components.url else { throw CocoaError(.fileReadUnknown) }
+                let pending = try beginHandoff()
                 showStatus("Finish signing in in Safari. If Safari asks, allow Hermes Sign In on Facebook.")
-                guard NSWorkspace.shared.open(url) else { throw CocoaError(.fileReadUnknown) }
-                let deadline = Date().addingTimeInterval(BrowserSignInHandoff.lifetime)
-                while !Task.isCancelled, Date() < deadline {
-                    if let cookies = BrowserSignInHandoff.take(for: pending, in: directory) {
-                        request = nil
-                        show(step: 3)
-                        showStatus("Finishing sign-in…")
-                        NSApp.activate()
-                        onCookies(cookies)
-                        return
-                    }
-                    try await Task.sleep(for: .milliseconds(500))
-                }
-                if !Task.isCancelled { showError("Sign-in timed out. Choose Try Again to start over.") }
+                guard NSWorkspace.shared.open(signInURL(for: pending)) else { throw CocoaError(.fileReadUnknown) }
+                try await receiveSession(for: pending)
             } catch {
                 if !Task.isCancelled { showError("Browser sign-in couldn’t finish. Please try again.") }
             }
         }
+    }
+
+    /// Signing in with another Safari profile: an app can't choose the profile a link opens in, or
+    /// see whether the extension is on there, so the user pastes the sign-in link in its window.
+    /// The extension recognizes the link in any profile it's on in.
+    @objc private func copySignInLink() {
+        do {
+            // Copying again keeps the same request, so a tab it's already open in still works.
+            let pending: BrowserSignInHandoff.Request
+            if let request {
+                pending = request
+            } else {
+                pending = try beginHandoff()
+                task = Task { [weak self] in
+                    do {
+                        try await self?.receiveSession(for: pending)
+                    } catch {
+                        if !Task.isCancelled { self?.showError("Browser sign-in couldn’t finish. Please try again.") }
+                    }
+                }
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(signInURL(for: pending).absoluteString, forType: .string)
+            show(step: 2)
+            showStatus("Link copied. If nothing happens after you sign in, click the Hermes Sign In button in Safari’s toolbar and allow Facebook.")
+            if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
+                NSWorkspace.shared.openApplication(at: safari, configuration: NSWorkspace.OpenConfiguration())
+            }
+        } catch {
+            showError("Hermes couldn’t start browser sign-in. Please reopen Hermes and try again.")
+        }
+    }
+
+    /// Switches between opening Safari directly and using another profile, and starts over.
+    @objc private func toggleProfileMode() {
+        usesOtherProfile.toggle()
+        updateSteps()
+        show(step: 1)
+        signIn()
+    }
+
+    private func beginHandoff() throws -> BrowserSignInHandoff.Request {
+        guard let directory = BrowserSignInHandoff.folder else { throw CocoaError(.fileNoSuchFile) }
+        let pending = try BrowserSignInHandoff.begin(accountKey: Accounts.active, in: directory)
+        request = pending
+        return pending
+    }
+
+    /// Facebook's login page, marked so the extension knows the tab is Hermes's sign-in.
+    private func signInURL(for request: BrowserSignInHandoff.Request) -> URL {
+        Self.loginURL.appending(queryItems: [URLQueryItem(name: "hermes_signin", value: request.id)])
+    }
+
+    /// Waits for the extension to hand over the session, until the request expires.
+    private func receiveSession(for pending: BrowserSignInHandoff.Request) async throws {
+        guard let directory = BrowserSignInHandoff.folder else { throw CocoaError(.fileNoSuchFile) }
+        let deadline = pending.createdAt.addingTimeInterval(BrowserSignInHandoff.lifetime)
+        while !Task.isCancelled, Date() < deadline {
+            if let cookies = BrowserSignInHandoff.take(for: pending, in: directory) {
+                request = nil
+                show(step: 3)
+                showStatus("Finishing sign-in…")
+                NSApp.activate()
+                onCookies(cookies)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        if !Task.isCancelled { showError("Sign-in timed out. Choose Try Again to start over.") }
     }
 
     private func helperEnabled() async -> Bool {
@@ -236,8 +327,9 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate {
         cancelHandoff()
         showStatus(message, error: true)
         actionButton.title = "Try Again"
-        actionButton.action = #selector(signIn)
+        actionButton.action = usesOtherProfile ? #selector(copySignInLink) : #selector(signIn)
         actionButton.isEnabled = true
+        profileButton.isHidden = false
     }
 
     // MARK: - How it works
@@ -344,6 +436,12 @@ private final class SignInStepView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        update()
+    }
+
+    func setText(title: String, detail: String) {
+        titleLabel.stringValue = title
+        detailLabel.stringValue = detail
         update()
     }
 
