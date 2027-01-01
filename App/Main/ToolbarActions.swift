@@ -1,5 +1,13 @@
 import AppKit
 
+extension NSToolbarItem {
+    /// Before Liquid Glass (macOS 26), only bordered items get the standard button's size and
+    /// hover shape, which the system's own items (Toggle Sidebar) and menu items have.
+    func matchSystemButtons() {
+        if #unavailable(macOS 26.0) { isBordered = true }
+    }
+}
+
 /// Buttons you can add to a window's toolbar (View › Customize Toolbar…): the menu commands that
 /// make sense there. The window controllers implement the actions (Activity is the app's).
 enum ToolbarAction: String, CaseIterable {
@@ -89,6 +97,7 @@ enum ToolbarAction: String, CaseIterable {
         item.toolTip = shortcut.map { "\(label) (\($0))" } ?? label
         item.target = self == .activity ? nil : target
         item.action = action
+        item.matchSystemButtons()
         return item
     }
 

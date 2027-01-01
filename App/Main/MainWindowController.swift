@@ -325,6 +325,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSWindo
             item.toolTip = "New Chat (⌘N)"
             item.target = self
             item.action = #selector(newChat(_:))
+            item.matchSystemButtons()
             if flag {
                 if #available(macOS 15.0, *) { item.isHidden = split.isSidebarCollapsed }
                 newMessageToolbarItem = item
