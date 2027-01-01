@@ -144,16 +144,13 @@ extension NSTableView {
     }
 }
 
-/// facebook.com addresses the app opens.
-enum Facebook {
-    static let origin = "https://www.facebook.com"
-
-    /// A page on facebook.com, by its path ("/messages/").
-    static func url(_ path: String) -> URL? {
-        URL(string: origin + path)
-    }
-
-    static func profileURL(of userID: String) -> URL? {
-        url("/\(userID)")
+extension MessagingService {
+    /// Someone's profile page: by their ID on Facebook, by their username on Instagram (nil if
+    /// it isn't known).
+    func profileURL(of userID: String, username: String?) -> URL? {
+        switch self {
+        case .messenger: url("/\(userID)")
+        case .instagram: username.flatMap { $0.isEmpty ? nil : url("/\($0)/") }
+        }
     }
 }

@@ -8,7 +8,7 @@ final class ChatDiscovery {
     var activityItems: [EncryptedHistoryImporter.ActivityItem] {
         guard isLoadingMoreChats else { return [] }
         return [.init(threadID: nil, section: .now, kind: .running, title: "Chat list",
-            status: "Loading chats…", progress: nil, date: nil, duration: nil, name: "Messenger chats")]
+            status: "Loading chats…", progress: nil, date: nil, duration: nil, name: "\(ChatStore.shared.title) chats")]
     }
     func start() { Task { await runOnce() } }
     func stop() { isLoadingMoreChats = false }
@@ -18,8 +18,7 @@ final class ChatDiscovery {
         isLoadingMoreChats = true
         notify()
         defer { isLoadingMoreChats = false; notify() }
-        do { try await CoreBridge.shared.call(loadOlder ? "threads.loadMore" : "threads.refresh") }
-        catch { CoreBridge.shared.log("Chat discovery failed: \(error.localizedDescription)") }
+        await ChatStore.shared.callAll(loadOlder ? "threads.loadMore" : "threads.refresh")
         await ChatStore.shared.loadConversations()
         if !loadOlder { EncryptedHistoryImporter.shared.chatsLoaded(refreshPreviews: true) }
     }

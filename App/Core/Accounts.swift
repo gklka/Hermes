@@ -1,8 +1,9 @@
 import AppKit
 import Darwin
 
-/// The Messenger accounts on this Mac (File › Add Account…, the Account menu). The app runs one
-/// at a time, the active one, chosen at launch; switching relaunches it. Each has its own data
+/// The Messenger and Instagram accounts on this Mac (File › Add Account, the Account menu). The app
+/// runs the active one, chosen at launch (switching relaunches it), together with its `companion`:
+/// an account on the other network, whose chats are in the same list. Each has its own data
 /// folder and account-specific settings (`defaultsKey`). The first one keeps the
 /// original places (Application Support/Hermes and settings without
 /// a suffix). The main account (the first to log in) is the only one in Spotlight, Siri and
@@ -13,6 +14,11 @@ nonisolated struct StoredAccount: Codable, Hashable {
     /// Set once it has logged in.
     var userID: String?
     var name: String?
+    /// The network it's on. Nil until chosen (a new account), and for Messenger accounts from
+    /// before Hermes had Instagram.
+    var service: MessagingService?
+    /// Who the session cookies name, when that isn't `userID` (Instagram).
+    var sessionUserID: String?
 }
 
 nonisolated enum Accounts {
@@ -47,18 +53,49 @@ nonisolated enum Accounts {
 
     static var current: StoredAccount? { all.first { $0.key == active } }
 
+    /// The active account's network.
+    static var service: MessagingService { current?.service ?? .messenger }
+
+    /// Chooses the network the active account signs in to, before it has logged in.
+    static func setService(_ service: MessagingService) {
+        var list = all
+        guard !DemoMode.isOn, let index = list.firstIndex(where: { $0.key == active }), list[index].userID == nil else { return }
+        list[index].service = service
+        all = list
+    }
+
+    /// The account shown together with the active one: the first on the other network (the main
+    /// one if it is). Only one per network, as two accounts there can have chats with the same
+    /// person, which have the same ID.
+    static var companion: StoredAccount? {
+        guard !DemoMode.isOn, let current, current.userID != nil else { return nil }
+        let others = loggedIn.filter { ($0.service ?? .messenger) != service }
+        return others.first { isMainAccount($0) } ?? others.first
+    }
+
+    /// Whether a Messenger account runs (Instagram has no encrypted chats to restore).
+    static var hasMessenger: Bool { service == .messenger || companion != nil }
+
+    /// The Messenger account that runs: the active one or its companion.
+    static var messengerKey: String {
+        service == .messenger ? active : companion?.key ?? active
+    }
+
     static func folder(for key: String) -> URL {
         key.isEmpty ? root : root.appendingPathComponent("Accounts/\(key)", isDirectory: true)
     }
 
-
-    /// A setting of the active account's (the first one's are without a suffix).
-    static func defaultsKey(_ key: String) -> String {
-        active.isEmpty ? key : "\(key).\(active)"
+    /// A setting of an account's, by default the active one (the first one's are without a suffix).
+    static func defaultsKey(_ key: String, for account: String = active) -> String {
+        account.isEmpty ? key : "\(key).\(account)"
     }
 
-    /// Whether the active account is the main one, in Spotlight, Siri and Shortcuts.
-    static var isMain: Bool { DemoMode.isOn || defaults.string(forKey: mainKey) == active }
+    /// Whether the main account's chats are shown (it's the active one or its companion). If so,
+    /// the chats shown are in Spotlight, Siri and Shortcuts.
+    static var isMain: Bool {
+        guard !DemoMode.isOn, let main = defaults.string(forKey: mainKey) else { return DemoMode.isOn }
+        return main == active || main == companion?.key
+    }
 
     static func isMainAccount(_ account: StoredAccount) -> Bool { defaults.string(forKey: mainKey) == account.key }
 
@@ -71,14 +108,16 @@ nonisolated enum Accounts {
 
     /// Logged in (or reconnected): remembers who it is. The first account to log in is the main one.
     @MainActor
-    static func recordLogin(_ account: Account) {
+    static func recordLogin(_ account: Account, for key: String = active) {
         guard !DemoMode.isOn else { return }
         var list = all
-        guard let index = list.firstIndex(where: { $0.key == active }) else { return }
+        guard let index = list.firstIndex(where: { $0.key == key }) else { return }
         list[index].userID = account.id
         list[index].name = account.name
+        list[index].service = account.service ?? .messenger
+        list[index].sessionUserID = account.sessionUserID
         all = list
-        if main == nil { defaults.set(active, forKey: mainKey) }
+        if main == nil { defaults.set(key, forKey: mainKey) }
     }
 
     /// Demo mode's sample accounts (their pictures are in their folders already); the first is
@@ -110,14 +149,18 @@ nonisolated enum Accounts {
     }
 
     /// The account that logged in in this one's place, if it's already on this Mac.
-    static func existing(userID: String) -> StoredAccount? {
-        all.first { $0.userID == userID && $0.key != active }
+    static func existing(for cookies: [String: String], service: MessagingService) -> StoredAccount? {
+        guard let userID = cookies[service.userCookie] else { return nil }
+        return all.first {
+            $0.key != active && ($0.service ?? .messenger) == service && ($0.sessionUserID ?? $0.userID) == userID
+        }
     }
 
     /// The relaunched core validates the fresh session before saving it, preserving
     /// this account's messages and backup keys instead of logging in from scratch.
     static func stageBrowserSession(_ cookies: [String: String], for account: StoredAccount) throws {
-        guard let userID = account.userID, cookies["c_user"] == userID else { throw CocoaError(.validationMissingMandatoryProperty) }
+        guard let userID = account.sessionUserID ?? account.userID,
+              cookies[(account.service ?? .messenger).userCookie] == userID else { throw CocoaError(.validationMissingMandatoryProperty) }
         struct Session: Encodable { let userID: String; let createdAt: TimeInterval; let cookies: [String: String] }
         let directory = folder(for: account.key)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -131,10 +174,10 @@ nonisolated enum Accounts {
         guard rename(temporary.path, directory.appendingPathComponent("browser-session.json").path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
-    /// Adds a new account and relaunches with it, showing the login.
+    /// Adds a new account on the network and relaunches with it, showing the login.
     @MainActor
-    static func add() {
-        let account = StoredAccount(key: String(UUID().uuidString.prefix(8)).lowercased())
+    static func add(_ service: MessagingService) {
+        let account = StoredAccount(key: String(UUID().uuidString.prefix(8)).lowercased(), service: service)
         all.append(account)
         switchTo(account.key)
     }
@@ -169,6 +212,9 @@ nonisolated enum Accounts {
             if let index = list.firstIndex(where: { $0.key == active }) {
                 list[index].userID = nil
                 list[index].name = nil
+                // The next login chooses again.
+                list[index].service = nil
+                list[index].sessionUserID = nil
             }
             all = list
             return nil
@@ -179,7 +225,7 @@ nonisolated enum Accounts {
     }
 
     /// Forgets the account. Its folder is removed at the next launch.
-    private static func remove(_ key: String) {
+    static func remove(_ key: String) {
         guard all.contains(where: { $0.key == key }) else { return }
         all = all.filter { $0.key != key }
         if defaults.string(forKey: mainKey) == key {

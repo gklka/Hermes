@@ -23,8 +23,21 @@ final class ChatStore {
     /// Chats read here or on another device (for notifications).
     let threadReadEvents = PassthroughSubject<ThreadReadEvent, Never>()
 
-    private(set) var connectionState: ConnectionState = .disconnected
-    private(set) var account: Account?
+    /// The active account (Accounts) and its connection. Its companion's are in `connections`.
+    var connectionState: ConnectionState { connectionState(of: Accounts.active) }
+    var account: Account? { connections[Accounts.active]?.account }
+
+    private struct Connection {
+        var state: ConnectionState = .disconnected
+        var account: Account?
+    }
+    /// The accounts that run, by key.
+    private var connections: [String: Connection] = [:]
+    /// The account shown together with the active one (Accounts.companion), once it was started.
+    private(set) var companionKey: String?
+    /// Which account each chat is in, and each person found by a search.
+    private var threadAccounts: [String: String] = [:]
+    private var personAccounts: [String: String] = [:]
 
     /// The chats, sorted by most recent activity. Not message requests: they're in `requests`
     /// (shown under the Requests filter, not counted in the Dock or offered in Shortcuts and
@@ -35,7 +48,7 @@ final class ChatStore {
     private var conversationsByID: [String: Conversation] = [:]
     private var conversationRevision: UInt64 = 0
     private var conversationChanges: [String: UInt64] = [:]
-    private var conversationListRequest: UInt64 = 0
+    private var conversationListRequests: [String: UInt64] = [:]
 
     private func noteConversationChange(_ id: String) {
         conversationRevision &+= 1
@@ -63,9 +76,75 @@ final class ChatStore {
     private var conversationsDirty = false
 
     private init() {
-        core.onEvent = { [weak self] name, payload in
-            self?.handleEvent(name, payload)
+        core.onEvent = { [weak self] account, name, payload in
+            self?.handleEvent(name, payload, from: account)
         }
+        core.accountFor = { [weak self] method, subject in
+            self?.accountKey(method: method, subject: subject) ?? Accounts.active
+        }
+    }
+
+    // MARK: - Accounts
+
+    /// The accounts that are logged in, the active one first.
+    private var runningKeys: [String] {
+        ([Accounts.active] + (companionKey.map { [$0] } ?? [])).filter { connections[$0]?.account != nil }
+    }
+
+    /// Chats of two networks are in the list, so it shows which one each is on.
+    var showsServices: Bool { runningKeys.count > 1 }
+
+    /// What the app shows, as a window title: the network, or the app's name for both.
+    var title: String { showsServices ? "Hermes" : Accounts.service.name }
+
+    func isRunning(_ key: String) -> Bool { runningKeys.contains(key) }
+
+    func connectionState(of key: String) -> ConnectionState { connections[key]?.state ?? .disconnected }
+
+    /// The account a chat is in.
+    func accountKey(of threadID: String) -> String { threadAccounts[threadID] ?? Accounts.active }
+
+    func account(in threadID: String) -> Account? { connections[accountKey(of: threadID)]?.account }
+
+    /// Whether the chat's account is connected.
+    func isConnected(_ threadID: String) -> Bool { connectionState(of: accountKey(of: threadID)) == .connected }
+
+    /// Your own user ID in the chat.
+    func selfID(in threadID: String) -> String? { account(in: threadID)?.id }
+
+    /// Whether the user ID is yours, on either network.
+    func isSelf(_ userID: String) -> Bool { connections.values.contains { $0.account?.id == userID } }
+
+    func service(of threadID: String) -> MessagingService { service(ofAccount: accountKey(of: threadID)) }
+
+    func service(ofPerson userID: String) -> MessagingService { service(ofAccount: accountKey(ofPerson: userID)) }
+
+    private func service(ofAccount key: String) -> MessagingService {
+        guard let account = connections[key]?.account else { return Accounts.service }
+        return account.service ?? .messenger
+    }
+
+    /// The account someone is known in: a 1:1 chat has their ID, or they're in a chat or a search.
+    private func accountKey(ofPerson userID: String) -> String {
+        threadAccounts[userID] ?? personAccounts[userID]
+            ?? conversationsByID.values.first { $0.participants.contains { $0.id == userID } }.map { accountKey(of: $0.id) }
+            ?? Accounts.active
+    }
+
+    /// The account a request is for: the chat's or person's it's about.
+    private func accountKey(method: String, subject: CoreBridge.Subject) -> String {
+        if let threadID = subject.threadID { return accountKey(of: threadID) }
+        if let userID = subject.userID ?? subject.userIDs?.first { return accountKey(ofPerson: userID) }
+        // The encrypted backup is Messenger's.
+        if method.hasPrefix("history.") { return Accounts.messengerKey }
+        return Accounts.active
+    }
+
+    /// Starts the active account's companion, once that one is logged in.
+    func startCompanion() {
+        guard companionKey == nil, let companion = Accounts.companion else { return }
+        companionKey = companion.key
+        core.start(account: companion.key, dataDirectory: Accounts.folder(for: companion.key))
     }
 
     // MARK: - Queries
@@ -89,7 +168,7 @@ final class ChatStore {
     func messages(in threadID: String) -> [ChatMessage] { messagesByThread[threadID] ?? [] }
 
     func participantName(_ userID: String, in threadID: String) -> String {
-        if userID == account?.id { return "You" }
+        if isSelf(userID) { return "You" }
         guard let participant = conversationsByID[threadID]?.participants.first(where: { $0.id == userID }) else { return "Unknown" }
         return withNickname(participant).name
     }
@@ -116,7 +195,7 @@ final class ChatStore {
             let named = withNickname(original)
             result.participants[index] = named
             guard named.name != original.name else { continue }
-            if original.id != account?.id { otherNickname = named.name }
+            if !isSelf(original.id) { otherNickname = named.name }
             if conversation.isGroup, !conversation.hasCustomName, !original.name.isEmpty {
                 groupName = groupName.replacingOccurrences(of: original.name, with: named.name)
             }
@@ -159,39 +238,36 @@ final class ChatStore {
     // MARK: - Commands
 
     func start() {
-        core.start(dataDirectory: AppData.folder)
+        core.start(account: Accounts.active, dataDirectory: AppData.folder)
     }
 
     func login(cookies: [String: String]) async throws {
         struct Params: Encodable { let cookies: [String: String] }
-        try await core.call("login", Params(cookies: cookies))
+        try await core.call("login", Params(cookies: cookies), account: Accounts.active)
     }
 
-    func logout() async {
-        try? await core.call("logout")
-        forgetAccount()
+    func logout(account key: String = Accounts.active) async {
+        try? await core.call("logout", account: key)
+        forgetAccount(key)
     }
 
-    /// Drops everything of the account that was logged in (logged out, or its session ended).
-    private func forgetAccount() {
-        account = nil
-        isChatListLoaded = false
-        conversations = []
-        requests = []
-        conversationsByID = [:]
-        conversationChanges = [:]
-        conversationRevision = 0
-        conversationListRequest &+= 1
-        messagesByThread = [:]
-        hasMoreHistory = [:]
-        typing = [:]
-        typingTimers.values.forEach { $0.invalidate() }
-        typingTimers = [:]
-        presence = [:]
-        markedUnread = []
-        downloadedFiles = [:]
-        unseenReactions = [:]
-        notify(.conversations)
+    /// Drops everything of an account that was logged in (logged out, or its session ended).
+    private func forgetAccount(_ key: String) {
+        connections[key]?.account = nil
+        conversationListRequests[key, default: 0] &+= 1
+        if key == Accounts.active { isChatListLoaded = false }
+        let isGone = { (threadID: String) in self.accountKey(of: threadID) == key }
+        for id in conversationsByID.keys.filter(isGone) {
+            conversationsByID[id] = nil
+            noteConversationChange(id)
+        }
+        messagesByThread = messagesByThread.filter { !isGone($0.key) }
+        hasMoreHistory = hasMoreHistory.filter { !isGone($0.key) }
+        typing = typing.filter { !isGone($0.key) }
+        markedUnread = markedUnread.filter { !isGone($0) }
+        unseenReactions = unseenReactions.filter { !isGone($0.key) }
+        personAccounts = personAccounts.filter { $0.value != key }
+        resortConversations()
     }
 
     func userAgent() async -> String? {
@@ -200,16 +276,23 @@ final class ChatStore {
     }
 
     func loadConversations() async {
-        conversationListRequest &+= 1
-        let request = conversationListRequest
+        for key in runningKeys { await loadConversations(of: key) }
+    }
+
+    private func loadConversations(of key: String) async {
+        conversationListRequests[key, default: 0] &+= 1
+        let request = conversationListRequests[key]
         let revision = conversationRevision
         do {
-            let list = try await core.call("threads.list", as: [Conversation].self)
-            guard request == conversationListRequest else { return }
+            let list = try await core.call("threads.list", account: key, as: [Conversation].self)
+            guard request == conversationListRequests[key] else { return }
+            for conversation in list { threadAccounts[conversation.id] = key }
             let snapshot = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-            conversationsByID = ConversationSnapshot.merge(snapshot, current: conversationsByID,
-                changes: conversationChanges, since: revision)
-            if !list.isEmpty { isChatListLoaded = true }
+            // The list is complete for this account; the other one's chats stay.
+            let own = ConversationSnapshot.merge(snapshot, current: conversationsByID,
+                changes: conversationChanges.filter { accountKey(of: $0.key) == key }, since: revision)
+            conversationsByID = conversationsByID.filter { accountKey(of: $0.key) != key }.merging(own) { $1 }
+            if !list.isEmpty, key == Accounts.active { isChatListLoaded = true }
             resortConversations()
         } catch {
             core.log("threads.list failed: \(error)")
@@ -217,20 +300,38 @@ final class ChatStore {
     }
 
     func searchContacts(_ query: String) async -> [Participant] {
-        struct Params: Encodable { let text: String }
-        return ((try? await core.call("contacts.search", Params(text: query), as: [Participant].self)) ?? []).map(withNickname)
+        await search("contacts.search", query, in: runningKeys)
     }
 
-    /// Everyone Messenger finds by the name who can be messaged, not only people you've chatted with.
-    func searchPeople(_ query: String) async -> [Participant] {
+    /// Everyone found by the name who can be messaged, not only people you've chatted with: on
+    /// both networks, or only on a chat's (to add them to it).
+    func searchPeople(_ query: String, for threadID: String? = nil) async -> [Participant] {
+        await search("contacts.searchPeople", query, in: threadID.map { [accountKey(of: $0)] } ?? runningKeys)
+    }
+
+    /// Searches the accounts at once, and alternates their results so both show at the top.
+    private func search(_ method: String, _ query: String, in keys: [String]) async -> [Participant] {
         struct Params: Encodable { let text: String }
-        return ((try? await core.call("contacts.searchPeople", Params(text: query), as: [Participant].self)) ?? []).map(withNickname)
+        let searches = keys.map { key in
+            Task { (key, (try? await core.call(method, Params(text: query), account: key, as: [Participant].self)) ?? []) }
+        }
+        var found: [[Participant]] = []
+        for search in searches {
+            let (key, people) = await search.value
+            for person in people { personAccounts[person.id] = key }
+            found.append(people)
+        }
+        return (0..<(found.map(\.count).max() ?? 0))
+            .flatMap { index in found.compactMap { $0.indices.contains(index) ? $0[index] : nil } }
+            .map(withNickname)
     }
 
     /// Opens (creating if needed) the 1:1 chat with a contact.
     func openDirectChat(with userID: String) async throws -> Conversation {
         struct Params: Encodable { let userID: String }
-        let conversation = try await core.call("threads.open", Params(userID: userID), as: Conversation.self)
+        let key = accountKey(ofPerson: userID)
+        let conversation = try await core.call("threads.open", Params(userID: userID), account: key, as: Conversation.self)
+        threadAccounts[conversation.id] = key
         conversationsByID[conversation.id] = conversation
         noteConversationChange(conversation.id)
         resortConversations()
@@ -240,7 +341,12 @@ final class ChatStore {
     /// Creates (and opens) a group chat with the given people.
     func createGroup(userIDs: [String]) async throws -> Conversation {
         struct Params: Encodable { let userIDs: [String] }
-        let conversation = try await core.call("threads.createGroup", Params(userIDs: userIDs), as: Conversation.self)
+        let keys = Set(userIDs.map(accountKey(ofPerson:)))
+        guard keys.count == 1, let key = keys.first else {
+            throw CoreBridge.CoreError(message: "A group can’t have people from both Messenger and Instagram.")
+        }
+        let conversation = try await core.call("threads.createGroup", Params(userIDs: userIDs), account: key, as: Conversation.self)
+        threadAccounts[conversation.id] = key
         conversationsByID[conversation.id] = conversation
         noteConversationChange(conversation.id)
         resortConversations()
@@ -254,7 +360,19 @@ final class ChatStore {
     }
 
     func loadMoreConversations() async {
-        try? await core.call("threads.loadMore")
+        await callAll("threads.loadMore")
+    }
+
+    /// Sends a request to every connected account at once, and waits for them. A failure in one
+    /// doesn't keep the other from being used; it's logged.
+    func callAll(_ method: String, _ params: some Encodable = CoreBridge.Empty()) async {
+        let calls = runningKeys.filter { connectionState(of: $0) == .connected }.map { key in
+            Task {
+                do { try await core.call(method, params, account: key) }
+                catch { core.log("\(method) failed for \(service(ofAccount: key).name): \(error.localizedDescription)") }
+            }
+        }
+        for call in calls { await call.value }
     }
 
     /// Loads the newest page for a thread (from the local database; the core
@@ -352,16 +470,12 @@ final class ChatStore {
         return true
     }
 
-    /// The chat on facebook.com; Messenger's inbox for an encrypted chat whose web ID isn't known yet.
+    /// The chat on facebook.com or instagram.com; the inbox there if its address can't be found.
     func webURL(for threadID: String) async -> URL? {
-        Facebook.url(await webPath(for: threadID) ?? "/messages/")
-    }
-
-    /// The chat's path on facebook.com ("/messages/t/123/"); nil for an encrypted chat whose web ID isn't known yet.
-    func webPath(for threadID: String) async -> String? {
         struct Result: Decodable { let path: String }
-        let path = (try? await core.call("web.threadPath", ThreadParams(threadID: threadID), as: Result.self).path) ?? ""
-        return path.isEmpty ? nil : path
+        let path = try? await core.call("threads.browserPath", ThreadParams(threadID: threadID), as: Result.self).path
+        let service = service(of: threadID)
+        return service.url(path ?? service.inboxPath)
     }
 
     private var listingURLs: [String: URL] = [:]
@@ -388,7 +502,7 @@ final class ChatStore {
     /// Looks up the listing ahead of time, so its button opens it right away. A failed lookup
     /// (e.g. before connecting) is tried again the next time the chat's toolbar updates.
     func prefetchListingURL(for threadID: String) {
-        guard connectionState == .connected, listingPrefetched.insert(threadID).inserted else { return }
+        guard connectionState(of: accountKey(of: threadID)) == .connected, listingPrefetched.insert(threadID).inserted else { return }
         Task {
             if await listingURL(for: threadID) == nil { listingPrefetched.remove(threadID) }
         }
@@ -558,13 +672,14 @@ final class ChatStore {
     /// Connects to Messenger again at once if it's disconnected (ConnectionWatcher), instead of
     /// waiting for the next try. `reason` goes to the log.
     func reconnectNow(reason: String) {
-        guard connectionState == .disconnected else { return }
         struct Params: Encodable { let text: String }
-        post("connection.reconnect", Params(text: reason))
+        for key in runningKeys where connectionState(of: key) == .disconnected {
+            post("connection.reconnect", Params(text: reason), account: key)
+        }
     }
 
-    private func post(_ method: String, _ params: some Encodable) {
-        Task { try? await core.call(method, params) }
+    private func post(_ method: String, _ params: some Encodable, account: String? = nil) {
+        Task { try? await core.call(method, params, account: account) }
     }
 
     // MARK: - Unseen reactions
@@ -676,14 +791,15 @@ final class ChatStore {
     /// its chats arrive as updates.
     func loadRequests(_ list: RequestList, more: Bool = false) async {
         struct Params: Encodable { let requestList: String; let more: Bool }
-        try? await core.call("requests.load", Params(requestList: list.rawValue, more: more))
+        await callAll("requests.load", Params(requestList: list.rawValue, more: more))
     }
 
     // MARK: Polls
 
-    /// Polls can be created in group chats that aren't encrypted, like on Messenger's web app.
+    /// Polls can be created in group chats that aren't encrypted, like on Messenger's web app
+    /// (Instagram's has none).
     func canCreatePoll(in threadID: String) -> Bool {
-        guard let conversation = conversation(threadID) else { return false }
+        guard service(of: threadID) == .messenger, let conversation = conversation(threadID) else { return false }
         return conversation.isGroup && !conversation.isEncrypted && !conversation.isRequest
     }
 
@@ -732,7 +848,7 @@ final class ChatStore {
 
     /// Tells Messenger whether the app is in use (it sends contacts' active status only then).
     func setAppActive(_ active: Bool) {
-        post("app.setActive", EnabledParams(enabled: active))
+        for key in runningKeys { post("app.setActive", EnabledParams(enabled: active), account: key) }
     }
 
     /// Starts receiving the contact's online status for a 1:1 chat.
@@ -772,20 +888,27 @@ final class ChatStore {
 
     // MARK: - Events
 
-    private func handleEvent(_ name: String, _ payload: Data) {
+    private func handleEvent(_ name: String, _ payload: Data, from key: String) {
         switch name {
         case "state":
             guard let event = core.decodeEvent(StateEvent.self, from: payload) else { return }
-            connectionState = event.state
+            connections[key, default: Connection()].state = event.state
             if event.state == .loggedOut {
-                forgetAccount()
+                forgetAccount(key)
             } else if let account = event.account {
-                self.account = account
+                let isNew = connections[key]?.account == nil
+                connections[key]?.account = account
+                if key == companionKey {
+                    Accounts.recordLogin(account, for: key)
+                    // The active account's are loaded by AppDelegate, which opens the window for them.
+                    if isNew { Task { await loadConversations(of: key) } }
+                }
             }
             notify(.connection)
 
         case "thread":
             guard let conversation = core.decodeEvent(Conversation.self, from: payload) else { return }
+            threadAccounts[conversation.id] = key
             conversationsByID[conversation.id] = conversation
             noteConversationChange(conversation.id)
             resortConversations()
@@ -795,7 +918,7 @@ final class ChatStore {
                 EncryptedHistoryImporter.shared.handleActivity(activity)
             }
         case "threadsLoaded":
-            guard !isChatListLoaded else { return }
+            guard !isChatListLoaded, key == Accounts.active else { return }
             isChatListLoaded = true
             notify(.conversations)
 
@@ -812,7 +935,8 @@ final class ChatStore {
             if name == "message" { messageEvents.send(message) }
 
         case "incomingCall":
-            guard let account, let event = core.decodeEvent(IncomingCallEvent.self, from: payload) else { return }
+            guard let account = connections[key]?.account,
+                  let event = core.decodeEvent(IncomingCallEvent.self, from: payload) else { return }
             if !event.isRinging || event.callerID != account.id { CallManager.shared.handle(event) }
 
         case "reaction":

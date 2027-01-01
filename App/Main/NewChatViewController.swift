@@ -13,6 +13,8 @@ final class NewChatViewController: NSViewController, NSTokenFieldDelegate {
     var noteText = "Add one person for a direct chat, or several for a group."
     /// People left out of the suggestions (e.g. a group's current members).
     var excludedIDs: Set<String> = []
+    /// The group people are added to: only its network is searched.
+    var groupThreadID: String?
 
     private let fieldHost = TokenFieldHost()
     private var field: NSTokenField { fieldHost.field }
@@ -161,10 +163,10 @@ final class NewChatViewController: NSViewController, NSTokenFieldDelegate {
     private func scheduleSearch(_ query: String) {
         guard cache[query] == nil else { return }
         searchTask?.cancel()
-        searchTask = Task { [weak self] in
+        searchTask = Task { [weak self, groupThreadID] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            let results = await ChatStore.shared.searchPeople(query)
+            let results = await ChatStore.shared.searchPeople(query, for: groupThreadID)
             guard !Task.isCancelled, let self else { return }
             self.cache[query] = results
             for person in results {
@@ -179,9 +181,15 @@ final class NewChatViewController: NSViewController, NSTokenFieldDelegate {
     private func refreshPicker() {
         guard let window = view.window, let results = cache[currentQuery] else { return }
         let taken = Set(currentTokens().map { $0.participant.id }).union(excludedIDs)
+        // The same person can be found on both networks.
+        let store = ChatStore.shared
+        let showsServices = store.showsServices && groupThreadID == nil
         let candidates = results
             .filter { !taken.contains($0.id) }
-            .map { MentionCandidate(id: $0.id, name: $0.name, avatarURL: $0.avatarURL) }
+            .map { person in
+                let name = showsServices ? "\(person.name) (\(store.service(ofPerson: person.id).name))" : person.name
+                return MentionCandidate(id: person.id, name: name, avatarURL: person.avatarURL)
+            }
         guard !candidates.isEmpty else {
             picker.hide()
             return

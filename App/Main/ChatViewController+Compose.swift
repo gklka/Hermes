@@ -156,7 +156,7 @@ extension ChatViewController: ComposeViewDelegate {
                 guard let window = view.window else { return }
                 let alert = NSAlert()
                 alert.messageText = "The message couldn't be edited."
-                alert.informativeText = "Messenger only allows editing a message for 15 minutes after sending it, and only five times.\n\n\(error.localizedDescription)"
+                alert.informativeText = "\(store.service(of: message.threadID).name) only allows editing a message for 15 minutes after sending it, and only five times.\n\n\(error.localizedDescription)"
                 alert.beginSheetModal(for: window, completionHandler: nil)
             }
         }

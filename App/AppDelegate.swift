@@ -168,6 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func connectionChanged() {
         switch store.connectionState {
         case .loggedOut:
+            // Its companion's connection changed: the login shows already.
+            if loginWindowController?.window?.isVisible == true { return }
             // Logged out, or the session ended: nothing of the account stays on screen,
             // searchable or offered, and native history work is stopped.
             didLoadConversations = false
@@ -192,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if mainWindowController == nil { showMain() }
             if let account = store.account, !DemoMode.isOn {
                 Accounts.recordLogin(account)
+                store.startCompanion()
                 // Only the main account is in Spotlight, the share sheet and the widget.
                 if Accounts.isMain {
                     SpotlightIndex.shared.start()
@@ -225,10 +228,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showLogin() {
         if loginWindowController == nil {
-            loginWindowController = LoginWindowController { [weak self] cookies in
+            loginWindowController = LoginWindowController { [weak self] cookies, service in
                 guard let self else { return }
                 // An account that's already on this Mac: switch to it instead.
-                if let userID = cookies["c_user"], let existing = Accounts.existing(userID: userID) {
+                if let existing = Accounts.existing(for: cookies, service: service) {
                     do {
                         try Accounts.stageBrowserSession(cookies, for: existing)
                         Accounts.switchTo(existing.key)
@@ -312,42 +315,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// File › Add Account…: relaunches with a new account, which shows the login.
-    @objc func addAccount(_ sender: Any?) {
-        Accounts.add()
+    /// File › Add Account › Messenger… or Instagram…: relaunches with a new account, which shows
+    /// the login.
+    @objc func addAccount(_ sender: NSMenuItem) {
+        guard let service = (sender.representedObject as? String).flatMap(MessagingService.init(rawValue:)) else { return }
+        Accounts.add(service)
     }
 
-    /// An account in the Account menu: relaunches with it.
+    /// An account in the Account menu: relaunches with it, unless its chats are shown already.
     @objc func switchAccount(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String, key != Accounts.active else { return }
+        guard let key = sender.representedObject as? String, key != Accounts.active, !store.isRunning(key) else { return }
         Accounts.switchTo(key)
     }
 
-    /// Asks first: logging out deletes the account and its chats from this Mac.
-    @objc func logOut(_ sender: Any?) {
+    /// Asks first: logging out deletes the account (the menu item's) and its chats from this Mac.
+    @objc func logOut(_ sender: NSMenuItem) {
+        let key = sender.representedObject as? String ?? Accounts.active
         guard let window = NSApp.keyWindow ?? mainWindowController?.window else {
-            Task { await logOutNow() }
+            Task { await logOutNow(key) }
             return
         }
-        var detail = "The account and its chats are removed from this Mac. To use it again, add it with File › Add Account…, then restore your encrypted chats with your PIN."
+        let account = Accounts.all.first { $0.key == key }
+        let service = account?.service ?? .messenger
+        var detail = "The account and its chats are removed from this Mac. To use it again, add it with File › Add Account"
+            + (service == .messenger ? ", then restore your encrypted chats with your PIN." : ".")
         // As Accounts.loggedOut picks it: the main account, or the next one.
         let others = Accounts.loggedIn.filter { $0.key != Accounts.active }
-        if let next = others.first(where: { Accounts.isMainAccount($0) }) ?? others.first, let name = next.name {
-            detail += "\n\nHermes then switches to \(name)."
+        if key == Accounts.active, let next = others.first(where: { Accounts.isMainAccount($0) }) ?? others.first, let name = next.name {
+            detail += "\n\nHermes then restarts with \(name)."
         }
         NSAlert.confirm(
-            "Log out of \(store.account?.name ?? "Messenger")?",
+            "Log out of \(account?.name ?? service.name) on \(service.name)?",
             detail: detail,
             button: "Log Out", in: window
         ) { [weak self] in
-            await self?.logOutNow()
+            await self?.logOutNow(key)
         }
     }
 
     /// Logging out deletes the native session and backup keys, sent-file copies,
     /// link previews and the account itself:
-    /// Hermes switches to another one, or shows the login if it was the only one.
-    private func logOutNow() async {
+    /// Hermes switches to another one, or shows the login if it was the only one. The active
+    /// account's companion just goes from the list.
+    private func logOutNow(_ key: String) async {
+        guard key == Accounts.active else {
+            if key == Accounts.messengerKey { EncryptedHistoryImporter.shared.reset() }
+            await store.logout(account: key)
+            Accounts.remove(key)
+            return
+        }
         if Accounts.isMain {
             SpotlightIndex.shared.clear()
             ShareSupport.shared.clear()
@@ -375,14 +391,17 @@ extension AppDelegate: NSMenuItemValidation {
         if menuItem.action == #selector(togglePreferNicknames(_:)) {
             menuItem.state = ContactCards.shared.prefersNicknames ? .on : .off
         }
+        // Instagram has no encrypted chats to restore.
         if menuItem.action == #selector(restoreAllOlderChats(_:)) {
-            return store.account != nil && !DemoMode.isOn
+            return store.account != nil && !DemoMode.isOn && Accounts.hasMessenger
+        }
+        if menuItem.action == #selector(showEncryptedRestore(_:)) || menuItem.action == #selector(refreshEncryptedChatList(_:)) {
+            return Accounts.hasMessenger
         }
         if menuItem.action == #selector(markAllRead(_:)) {
             return !store.unreadConversations.isEmpty
         }
         if menuItem.action == #selector(logOut(_:)) {
-            menuItem.title = store.account.map { "Log Out \($0.name)…" } ?? "Log Out…"
             return store.account != nil
         }
         return true

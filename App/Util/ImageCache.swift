@@ -47,10 +47,10 @@ final class ImageCache {
         return image
     }
 
-    /// Facebook's CDN links carry signing tokens in the query that change on every sync, so the
-    /// same picture gets a new link each time; it's cached by its path.
+    /// Facebook's and Instagram's CDN links carry signing tokens in the query that change on every
+    /// sync, so the same picture gets a new link each time; it's cached by its path.
     static func key(for url: URL) -> String {
-        guard let host = url.host(), host.contains("fbcdn") || host.contains("fbsbx"),
+        guard let host = url.host(), host.contains("fbcdn") || host.contains("fbsbx") || host.contains("cdninstagram"),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
         components.query = nil
         return components.string ?? url.absoluteString

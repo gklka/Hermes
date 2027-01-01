@@ -31,7 +31,7 @@ struct MessagePersonEntity {
             identifier: .applicationDefined(participant.id),
             name: .displayName(participant.name),
             handle: IntentPerson.Handle(.applicationDefined(participant.id)),
-            isMe: participant.id == ChatStore.shared.account?.id
+            isMe: ChatStore.shared.isSelf(participant.id)
         )
     }
 
@@ -53,9 +53,8 @@ struct MessagePersonEntity {
         @MainActor
         func suggestedEntities() async throws -> [MessagePersonEntity] {
             try await IntentSupport.ready()
-            let selfID = ChatStore.shared.account?.id
             return ChatStore.shared.conversations.filter { !$0.isGroup }.prefix(20)
-                .compactMap { $0.participants.first { $0.id != selfID } }
+                .compactMap { $0.participants.first { !ChatStore.shared.isSelf($0.id) } }
                 .map(MessagePersonEntity.init)
         }
     }
@@ -82,7 +81,7 @@ struct ConversationEntity {
 
     @MainActor
     init(_ conversation: Conversation) {
-        let selfID = ChatStore.shared.account?.id
+        let selfID = ChatStore.shared.selfID(in: conversation.id)
         id = conversation.id
         recipients = conversation.participants.filter { $0.id != selfID }.map(MessagePersonEntity.init)
         displayName = conversation.name
@@ -155,7 +154,7 @@ struct MessageEntity {
         let store = ChatStore.shared
         id = "\(message.threadID)|\(message.id)"
         messageType = .unspecified
-        let name = message.isFromMe ? (store.account?.name ?? "Me") : store.participantName(message.senderID, in: message.threadID)
+        let name = message.isFromMe ? (store.account(in: message.threadID)?.name ?? "Me") : store.participantName(message.senderID, in: message.threadID)
         author = MessagePersonEntity(Participant(id: message.senderID, name: name))
         isRead = message.isFromMe || conversation.unreadCount == 0 || message.timestamp <= conversation.lastActivity - 1
         var attributes: Set<MessageAttribute> = []
@@ -173,7 +172,7 @@ struct MessageEntity {
         locations = []
         links = []
         messageEffect = nil
-        reaction = message.reactions.first { $0.senderID == store.account?.id }
+        reaction = message.reactions.first { store.isSelf($0.senderID) }
             .map { ReadReaction.attributedString(AttributedString($0.emoji)) }
         referencedMessage = nil
         notificationIdentifier = nil

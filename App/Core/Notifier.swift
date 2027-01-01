@@ -191,7 +191,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     ) async {
         let isGroup = conversation?.isGroup ?? false
         let sender = store.participant(senderID, in: threadID)
-        let senderName = sender?.name ?? conversation?.name ?? "Messenger"
+        let senderName = sender?.name ?? conversation?.name ?? store.service(of: threadID).name
 
         let content = UNMutableNotificationContent()
         content.title = isGroup ? (conversation?.name ?? senderName) : senderName

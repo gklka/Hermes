@@ -97,17 +97,19 @@ final class NewMessageViewController: NSViewController, NSTableViewDataSource, N
 
     /// Entries for the conversations whose name, or a member's, contains the text.
     private static func existingChats(matching query: String) -> [Entry] {
-        let selfID = ChatStore.shared.account?.id
+        let store = ChatStore.shared
         let matches = { (text: String) in
             query.isEmpty || text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
         var entries: [Entry] = []
-        for conversation in ChatStore.shared.conversations {
+        for conversation in store.conversations {
             if conversation.isGroup {
                 if matches(conversation.name) || conversation.participants.contains(where: { matches($0.name) }) {
                     entries.append(.group(conversation))
                 }
-            } else if let other = conversation.participants.first(where: { $0.id != selfID }) {
+            } else if var other = conversation.participants.first(where: { !store.isSelf($0.id) }) {
+                // The same person can be in the list twice, once per network.
+                if store.showsServices { other.detail = store.service(of: conversation.id).name }
                 if matches(other.name) { entries.append(.person(other)) }
             }
         }
@@ -229,7 +231,7 @@ final class ContactCellView: NSTableCellView {
             detail = contact.detail ?? ""
             avatar.configure(name: contact.name, url: contact.avatarURL)
         case .group(let conversation):
-            let selfID = ChatStore.shared.account?.id
+            let selfID = ChatStore.shared.selfID(in: conversation.id)
             nameLabel.stringValue = conversation.name
             detail = conversation.participants.filter { $0.id != selfID }.map(\.name).joined(separator: ", ")
             groupAvatar.configure(conversation, selfID: selfID)

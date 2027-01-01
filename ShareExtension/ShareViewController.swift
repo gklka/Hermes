@@ -22,7 +22,7 @@ final class ShareViewController: NSViewController {
     override func loadView() {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 320))
 
-        let title = NSTextField(labelWithString: "Send with Messenger")
+        let title = NSTextField(labelWithString: "Send with Hermes")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
 
         quickRow.orientation = .horizontal

@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -174,11 +173,6 @@ func (c *Core) waitForStoredMessages(ctx context.Context, threadID string, count
 	}
 }
 
-var (
-	backfillLock    sync.Mutex
-	backfillRunning = map[string]bool{}
-)
-
 // reportHistoryActivity covers direct backfills as well as requests started by
 // scrolling. Queued secure-history imports already report their own activity.
 func (c *Core) reportHistoryActivity(threadID string) func(error) {
@@ -197,19 +191,25 @@ func (c *Core) reportHistoryActivity(threadID string) func(error) {
 // (in the direct response and/or as a later socket event) and are emitted as message events.
 // Returns false without asking if a backfill of the chat is already running.
 func (c *Core) backfill(threadID string, refTs int64, refID string) bool {
-	backfillLock.Lock()
-	if backfillRunning[threadID] {
-		backfillLock.Unlock()
+	if _, running := c.backfillRunning.LoadOrStore(threadID, struct{}{}); running {
 		return false
 	}
-	backfillRunning[threadID] = true
-	backfillLock.Unlock()
-	defer func() {
-		backfillLock.Lock()
-		delete(backfillRunning, threadID)
-		backfillLock.Unlock()
-	}()
+	defer c.backfillRunning.Delete(threadID)
 
+	if c.isInstagram() {
+		if _, err := c.requireInstagram(); err != nil {
+			return true
+		}
+		finishActivity := c.reportHistoryActivity(threadID)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		err := c.backfillInstagram(ctx, threadID)
+		if err != nil {
+			c.log.Warn().Err(err).Str("thread_id", threadID).Msg("Instagram history request failed")
+		}
+		finishActivity(err)
+		return true
+	}
 	cli := c.client()
 	if cli == nil {
 		return true

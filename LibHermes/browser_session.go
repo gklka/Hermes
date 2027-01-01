@@ -34,15 +34,12 @@ func (c *Core) loadBrowserSession() (*cookies.Cookies, error) {
 		return nil, errors.New("invalid browser session handoff")
 	}
 	age := float64(time.Now().UnixNano())/1e9 - session.CreatedAt
-	if age < -5 || age > 600 || c.account == nil || session.UserID != c.account.ID || session.Cookies["c_user"] != session.UserID {
+	ck := newCookies(session.Cookies)
+	if age < -5 || age > 600 || c.account == nil ||
+		session.UserID != firstNonEmpty(c.account.SessionUserID, c.account.ID) ||
+		(ck.Platform == types.Instagram) != (c.account.Service == serviceInstagram) {
 		return nil, errors.New("browser session handoff expired or belongs to another account")
 	}
-	ck := &cookies.Cookies{Platform: types.Facebook}
-	values := make(map[cookies.MetaCookieName]string, len(session.Cookies))
-	for name, value := range session.Cookies {
-		values[cookies.MetaCookieName(name)] = value
-	}
-	ck.UpdateValues(values)
 	if !ck.IsLoggedIn() || strconv.FormatInt(ck.GetUserID(), 10) != session.UserID {
 		return nil, errors.New("browser session handoff is incomplete")
 	}

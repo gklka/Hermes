@@ -88,7 +88,7 @@ final class ShareSupport {
 
     /// Up to three members shown in a group's composite icon (latest sender first, then photos).
     private func groupMembers(_ conversation: Conversation) -> [Participant] {
-        let selfID = store.account?.id
+        let selfID = store.selfID(in: conversation.id)
         return Array(conversation.participants.filter { $0.id != selfID }.sorted { a, b in
             if (a.id == conversation.snippetSenderID) != (b.id == conversation.snippetSenderID) {
                 return a.id == conversation.snippetSenderID

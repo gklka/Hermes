@@ -68,7 +68,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         header.onSubtitleClick = { [weak self] in self?.showMembers(nil) }
         updateTitle()
         if let conversation = ChatStore.shared.conversation(threadID), !conversation.isGroup,
-           ChatStore.shared.connectionState == .connected {
+           ChatStore.shared.isConnected(threadID) {
             ChatStore.shared.subscribePresence(threadID)
         }
 
@@ -78,7 +78,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 switch change {
                 case .connection:
                     // Subscriptions don't survive a reconnect.
-                    if ChatStore.shared.connectionState == .connected { ChatStore.shared.subscribePresence(self.threadID) }
+                    if ChatStore.shared.isConnected(self.threadID) { ChatStore.shared.subscribePresence(self.threadID) }
                     self.updateTitle()
                 case .conversations:
                     // The chat was deleted or left.
@@ -111,7 +111,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func updateTitle() {
         let conversation = conversation
         // Still the window's title, for the Window menu and Mission Control.
-        window?.title = conversation?.name ?? "Messenger"
+        window?.title = conversation?.name ?? ChatStore.shared.title
         let subtitle = MainWindowController.subtitle(for: conversation)
         header.nameLabel.stringValue = conversation?.name ?? ""
         header.subtitleLabel.stringValue = subtitle
@@ -122,7 +122,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             ChatStore.shared.prefetchListingURL(for: threadID)
         }
         if let conversation {
-            header.avatar.configure(conversation, selfID: ChatStore.shared.account?.id)
+            header.avatar.configure(conversation, selfID: ChatStore.shared.selfID(in: threadID))
         }
     }
 

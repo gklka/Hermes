@@ -313,7 +313,7 @@ final class MessageCellView: NSTableCellView {
         NSLayoutConstraint.activate(outgoing ? outgoingConstraints : incomingConstraints)
         column.alignment = outgoing ? .trailing : .leading
         pinnedRow.isHidden = !(message.isPinned ?? false)
-        configureReply(message, layout: layout, selfID: store.account?.id)
+        configureReply(message, layout: layout, selfID: store.selfID(in: message.threadID))
 
         // Sender name and picture (group chats; the picture by the last message of a run).
         senderLabel.isHidden = !layout.showSenderName
@@ -340,7 +340,7 @@ final class MessageCellView: NSTableCellView {
             anchorBadge(to: badgeAnchor, outgoing: outgoing)
         }
         reactionsBadge.configure(
-            emojis: emojis, highlighted: message.reactions.contains { $0.senderID == store.account?.id },
+            emojis: emojis, highlighted: message.reactions.contains { store.isSelf($0.senderID) },
             // A gradient theme's lower color, as on the compose bar.
             highlight: BubbleColors.variant(layout.outgoingColors, dark: layout.outgoingColorsDark).last ?? BubbleColors.outgoing
         )
